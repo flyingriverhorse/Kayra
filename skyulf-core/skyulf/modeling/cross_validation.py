@@ -10,12 +10,7 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 import pandas as pd
 import polars as pl
-from sklearn.model_selection import (
-    KFold,
-    ShuffleSplit,
-    StratifiedKFold,
-    TimeSeriesSplit,
-)
+from sklearn.model_selection import ShuffleSplit, TimeSeriesSplit
 
 from ..data.coverage import transform_evaluation
 from ..engines import EngineName, SkyulfDataFrame, get_engine
@@ -537,19 +532,13 @@ def _build_splitter(
         return TimeSeriesSplit(n_splits=n_folds)
     elif cv_type == "shuffle_split":
         return ShuffleSplit(n_splits=n_folds, test_size=0.2, random_state=random_state)
-    elif cv_type == "stratified_k_fold" and problem_type == "classification":
-        return StratifiedKFold(
-            n_splits=n_folds,
-            shuffle=shuffle,
-            random_state=random_state if shuffle else None,
-        )
-    else:
+
+    from ._tuning.splitters import build_kfold  # noqa: PLC0415 - avoid tuning import cycle
+
+    stratified = cv_type == "stratified_k_fold" and problem_type == "classification"
+    if not stratified:
         _log_splitter_fallback(cv_type, problem_type, logger)
-        return KFold(
-            n_splits=n_folds,
-            shuffle=shuffle,
-            random_state=random_state if shuffle else None,
-        )
+    return build_kfold(n_folds, shuffle, random_state, stratified=stratified)
 
 
 def _build_kfold_splitter(
@@ -559,17 +548,8 @@ def _build_kfold_splitter(
     random_state: int,
 ) -> Any:
     """Build a StratifiedKFold for classification or plain KFold otherwise."""
-    if problem_type == "classification":
-        return StratifiedKFold(
-            n_splits=n_splits,
-            shuffle=shuffle,
-            random_state=random_state if shuffle else None,
-        )
-    return KFold(
-        n_splits=n_splits,
-        shuffle=shuffle,
-        random_state=random_state if shuffle else None,
-    )
+    method = "stratified_k_fold" if problem_type == "classification" else "k_fold"
+    return _build_splitter(method, n_splits, problem_type, shuffle, random_state)
 
 
 def _slice_by_index(data: Any, idx: Any) -> Any:

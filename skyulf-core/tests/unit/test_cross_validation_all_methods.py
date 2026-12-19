@@ -19,16 +19,35 @@ import pandas as pd
 import pytest
 
 from skyulf.data.dataset import SplitDataset
-from skyulf.modeling._tuning import TuningCalculator, TuningConfig
+from skyulf.modeling._tuning import TuningCalculator, TuningConfig, cv_policy, splitters
 from skyulf.modeling.base import StatefulEstimator
 from skyulf.modeling.classification import (
     LogisticRegressionApplier,
     LogisticRegressionCalculator,
 )
+from skyulf.modeling.cross_validation import _build_splitter
 from skyulf.modeling.regression import (
     RidgeRegressionApplier,
     RidgeRegressionCalculator,
 )
+
+
+@pytest.mark.parametrize("method", ["k_fold", "stratified_k_fold"])
+@pytest.mark.parametrize("shuffle", [False, True])
+def test_kfold_membership_matches_across_training_and_tuning(method, shuffle):
+    """The same CV settings must score identical rows in training and both tuning paths."""
+    labels = np.tile([0, 0, 1], 12)
+    config = TuningConfig(cv_type=method, cv_folds=3, cv_shuffle=shuffle, cv_random_state=83)
+    training = _build_splitter(method, 3, "classification", shuffle, 83)
+    tuning = splitters.select_cv_by_type(config, "classification")
+    policy = cv_policy.policy_splitter(config, "classification", labels, {})
+
+    def test_rows(splitter):
+        """Compare held-out row positions including fold order."""
+        return [test.tolist() for _, test in splitter.split(np.arange(len(labels)), labels)]
+
+    assert test_rows(training) == test_rows(tuning) == test_rows(policy)
+
 
 # ---------------------------------------------------------------------------
 # Fixtures â€” larger datasets so multi-fold CV doesn't starve

@@ -6,16 +6,11 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from sklearn.model_selection import (
-    GroupKFold,
-    KFold,
-    StratifiedGroupKFold,
-    StratifiedKFold,
-    TimeSeriesSplit,
-)
+from sklearn.model_selection import GroupKFold, StratifiedGroupKFold, TimeSeriesSplit
 
 from .history_policy import retain_history_metadata
 from .schemas import TuningConfig
+from .splitters import build_kfold
 
 GROUP_METHODS = {"group_k_fold", "stratified_group_k_fold"}
 POLICY_METHODS = GROUP_METHODS | {"time_series_split"}
@@ -168,8 +163,12 @@ def _sklearn_splitter(config: TuningConfig, problem_type: str) -> Any:
         return _ShuffledGroupSplit(config.cv_folds, seed)
     if method == "stratified_group_k_fold":
         return StratifiedGroupKFold(config.cv_folds, shuffle=config.cv_shuffle, random_state=seed)
-    cls = StratifiedKFold if method == "stratified_k_fold" else KFold
-    return cls(config.cv_folds, shuffle=config.cv_shuffle, random_state=seed)
+    return build_kfold(
+        config.cv_folds,
+        config.cv_shuffle,
+        config.cv_random_state,
+        stratified=method == "stratified_k_fold",
+    )
 
 
 class _ShuffledGroupSplit:

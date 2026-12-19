@@ -111,22 +111,12 @@ def build_shuffle_split_cv(config: TuningConfig) -> Any:
     )
 
 
-def build_stratified_kfold_cv(config: TuningConfig) -> Any:
-    """Builds a StratifiedKFold splitter for ``cv_type == "stratified_k_fold"``."""
-    return StratifiedKFold(
-        n_splits=config.cv_folds,
-        shuffle=config.cv_shuffle,
-        random_state=config.cv_random_state if config.cv_shuffle else None,
-    )
-
-
-def build_kfold_cv(config: TuningConfig) -> Any:
-    """Builds the default plain KFold splitter (also the regression fallback for stratified)."""
-    return KFold(
-        n_splits=config.cv_folds,
-        shuffle=config.cv_shuffle,
-        random_state=config.cv_random_state if config.cv_shuffle else None,
-    )
+def build_kfold(
+    n_splits: int, shuffle: bool, random_state: int | None, *, stratified: bool
+) -> KFold | StratifiedKFold:
+    """Construct the selected K-fold splitter, omitting the seed for unshuffled folds."""
+    cls = StratifiedKFold if stratified else KFold
+    return cls(n_splits=n_splits, shuffle=shuffle, random_state=random_state if shuffle else None)
 
 
 def select_cv_by_type(config: TuningConfig, problem_type: str) -> Any:
@@ -150,11 +140,12 @@ def select_cv_by_type(config: TuningConfig, problem_type: str) -> Any:
     if config.cv_type == "shuffle_split":
         return build_shuffle_split_cv(config)
 
-    if config.cv_type == "stratified_k_fold" and problem_type == "classification":
-        return build_stratified_kfold_cv(config)
-
-    # Default to KFold (also fallback for stratified if regression)
-    return build_kfold_cv(config)
+    return build_kfold(
+        config.cv_folds,
+        config.cv_shuffle,
+        config.cv_random_state,
+        stratified=config.cv_type == "stratified_k_fold" and problem_type == "classification",
+    )
 
 
 def nested_inner_folds(config: TuningConfig) -> int:
@@ -169,16 +160,9 @@ def nested_inner_folds(config: TuningConfig) -> int:
 
 def build_nested_inner_cv(config: TuningConfig, problem_type: str) -> Any:
     """Builds the inner-fold CV splitter used for candidate scoring during nested CV tuning."""
-    inner_folds = nested_inner_folds(config)
-    inner_cv_random_state = config.cv_random_state if config.cv_shuffle else None
-    if problem_type == "classification":
-        return StratifiedKFold(
-            n_splits=inner_folds,
-            shuffle=config.cv_shuffle,
-            random_state=inner_cv_random_state,
-        )
-    return KFold(
-        n_splits=inner_folds,
-        shuffle=config.cv_shuffle,
-        random_state=inner_cv_random_state,
+    return build_kfold(
+        nested_inner_folds(config),
+        config.cv_shuffle,
+        config.cv_random_state,
+        stratified=problem_type == "classification",
     )
