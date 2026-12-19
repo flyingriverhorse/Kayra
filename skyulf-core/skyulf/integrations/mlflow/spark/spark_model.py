@@ -2,11 +2,12 @@
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from ....inference.fitted_pipeline import FittedPipelineArtifact
+from ....inference.fitted_pipeline import FittedPipelineArtifact, FittedPipelineManifest
 from ....inference.model_set import ModelSetArtifact
 from ....inference.model_set_scoring import model_set_output_schema
 from ....inference.pipeline_scoring import scoring_output_schema
@@ -38,6 +39,8 @@ SOURCE_KEY = "skyulf_runtime_source_sha256"
 
 def partition_safety_certificate(
     artifact: FittedPipelineArtifact | ModelSetArtifact,
+    *,
+    on_manifest: Callable[[str, FittedPipelineManifest], None] | None = None,
 ) -> dict[str, Any]:
     """Inspect the loaded payload and detach JSON-compatible certificate evidence."""
     from ....inference.model_set_partition_safety import (  # noqa: PLC0415
@@ -48,7 +51,7 @@ def partition_safety_certificate(
     if isinstance(artifact, FittedPipelineArtifact):
         evidence = asdict(require_partition_safe_pipeline(artifact))
     elif isinstance(artifact, ModelSetArtifact):
-        evidence = require_partition_safe_model_set(artifact)
+        evidence = require_partition_safe_model_set(artifact, on_manifest=on_manifest)
     else:
         raise TypeError("Spark pyfunc requires a loaded local pipeline or model set artifact.")
     return json.loads(json.dumps(evidence, allow_nan=False))
@@ -56,10 +59,12 @@ def partition_safety_certificate(
 
 def optional_partition_certificate(
     artifact: FittedPipelineArtifact | ModelSetArtifact,
+    *,
+    on_manifest: Callable[[str, FittedPipelineManifest], None] | None = None,
 ) -> dict[str, Any] | None:
     """Add inspected evidence to new packages without narrowing existing local logging."""
     try:
-        return partition_safety_certificate(artifact)
+        return partition_safety_certificate(artifact, on_manifest=on_manifest)
     except ValueError:
         return None
 

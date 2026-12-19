@@ -150,8 +150,9 @@ def test_local_logging_adds_certificate_without_changing_scope(artifact, tmp_pat
     assert saved["code_paths"][0].endswith("skyulf")
 
 
-def test_independent_model_set_certificate_checks_every_component(artifact, tmp_path):
-    """Independent model branches require their own inspected payload evidence."""
+@pytest.fixture
+def independent_set(artifact, tmp_path):
+    """Keep two branches so an interrupted Spark inspection leaves one unvisited."""
     from skyulf.inference._manifest import ColumnSpec
     from skyulf.inference._model_set_manifest import ComponentReference
     from skyulf.inference.model_set import save_model_set
@@ -159,7 +160,7 @@ def test_independent_model_set_certificate_checks_every_component(artifact, tmp_
     reference = ComponentReference(
         name="model", version="1", digest=artifact.manifest.pipeline_sha256
     )
-    model_set = save_model_set(
+    return save_model_set(
         tmp_path / "set",
         {
             "first": (reference, tmp_path / "model"),
@@ -167,7 +168,11 @@ def test_independent_model_set_certificate_checks_every_component(artifact, tmp_
         },
         record_key_schema=(ColumnSpec(name="id", dtype="int64"),),
     )
-    certificate = spark_model.partition_safety_certificate(model_set)
+
+
+def test_independent_model_set_certificate_checks_every_component(artifact, independent_set):
+    """Independent model branches require their own inspected payload evidence."""
+    certificate = spark_model.partition_safety_certificate(independent_set)
     assert certificate["composition_contract"] == "independent_components_v1"
     assert set(certificate["components"]) == {"first", "second"}
     assert certificate["components"]["first"] == spark_model.partition_safety_certificate(artifact)
@@ -180,6 +185,41 @@ def test_independent_model_set_certificate_checks_every_component(artifact, tmp_
         "second__scoring_status",
         "second__exclusion_reason",
     ]
+
+
+@pytest.mark.parametrize("certified", [True, False])
+def test_set_logging_reuses_inspected_component_pins(independent_set, monkeypatch, certified):
+    """Packaging may deserialize each branch once after validation, even on partial inspection."""
+    from skyulf.inference import fitted_pipeline, partition_safety
+    from skyulf.integrations.mlflow.models import model_set
+
+    expected = model_set._set_requirements(independent_set)
+    if not certified:
+        monkeypatch.setattr(
+            partition_safety, "require_partition_safe_pipeline", Mock(side_effect=ValueError)
+        )
+    load = Mock(wraps=fitted_pipeline._load_pipeline_payload)
+    monkeypatch.setattr(fitted_pipeline, "_load_pipeline_payload", load)
+    monkeypatch.setattr(model_set, "make_tracking_client", lambda uri: Mock())
+    monkeypatch.setattr(model_set, "scrub_local_artifact_uri", lambda *args: None)
+    save = Mock()
+    monkeypatch.setattr(mlflow.pyfunc, "save_model", save)
+    environment = Mock(return_value=({}, None))
+    monkeypatch.setattr(model_set, "pyfunc_environment", environment)
+    model_set.log_model_set(independent_set.directory, run_id="run", artifact_path="model")
+    assert environment.call_args.args[1] == expected
+    assert (spark_model.SAFETY_KEY in save.call_args.kwargs["metadata"]) is certified
+    assert load.call_count == 4  # Two initial validations and two packaging inspections.
+
+
+def test_set_packaging_rejects_replaced_component_manifest(independent_set, tmp_path):
+    """Even a still-loadable replacement must fail the original byte contract."""
+    from skyulf.integrations.mlflow.models.model_set import model_set_save_options
+
+    manifest = independent_set.directory / "components" / "first" / "manifest.json"
+    manifest.write_bytes(manifest.read_bytes() + b" ")
+    with pytest.raises(ValueError, match="component file checksum mismatch"):
+        model_set_save_options(independent_set, tmp_path)
 
 
 def test_custom_composition_rejected_even_when_callable_is_row_local(artifact, tmp_path):

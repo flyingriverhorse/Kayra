@@ -1,15 +1,20 @@
 """Admit reviewed model components and row-local declarative or probed composition."""
 
+from collections.abc import Callable
 from dataclasses import asdict
 from typing import Any
 
-from .fitted_pipeline import load_pipeline
+from .fitted_pipeline import FittedPipelineManifest, load_pipeline
 from .model_set import ModelSetArtifact, verify_model_set_files
 from .model_set_scoring import model_set_schema, validate_model_set_composition
 from .probed_composition import require_probed_composition
 
 
-def require_partition_safe_model_set(artifact: ModelSetArtifact) -> dict[str, Any]:
+def require_partition_safe_model_set(
+    artifact: ModelSetArtifact,
+    *,
+    on_manifest: Callable[[str, FittedPipelineManifest], None] | None = None,
+) -> dict[str, Any]:
     """Validate every component and the independent, arithmetic or probed contract.
 
     Empty composition outputs execute no callback, even when inactive source is
@@ -37,6 +42,8 @@ def require_partition_safe_model_set(artifact: ModelSetArtifact) -> dict[str, An
         local = load_pipeline(artifact.directory / "components" / component.branch)
         if local.manifest.pipeline_sha256 != component.reference.digest:
             raise ValueError("Spark model-set component digest differs from its reference.")
+        if on_manifest is not None:
+            on_manifest(component.branch, local.manifest)
         components[component.branch] = asdict(require_partition_safe_pipeline(local))
     certificate = {
         "certificate_version": 1,

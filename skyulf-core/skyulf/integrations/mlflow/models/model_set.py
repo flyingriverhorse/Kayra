@@ -20,10 +20,16 @@ from skyulf.integrations.mlflow.shared._model_metadata import (
 )
 
 from ....inference.fitted_pipeline import (
+    FittedPipelineManifest,
     load_pipeline,
     read_bounded_artifact,
 )
-from ....inference.model_set import ModelSetArtifact, load_model_set, read_model_set_manifest
+from ....inference.model_set import (
+    ModelSetArtifact,
+    load_model_set,
+    read_model_set_manifest,
+    verify_model_set_files,
+)
 from ....inference.model_set_scoring import model_set_output_schema, predict_model_set
 from ....inference.project_code import MAX_PROJECT_SOURCE_BYTES
 from ....inference.project_dependencies import (
@@ -65,7 +71,7 @@ from ..spark.spark_model import (
     optional_partition_certificate,
     validate_worker_certificate,
 )
-from .pipeline_model import pip_requirements, validate_model_destination
+from .pipeline_model import _manifest_requirements, validate_model_destination
 
 
 def _inputs(artifact: ModelSetArtifact) -> Iterator[tuple[str, str]]:
@@ -183,9 +189,17 @@ def model_set_save_options(
 ) -> dict[str, Any]:
     """Build the identical set wrapper and immutable evidence for every logger."""
     transport = transport_spec(_inputs(artifact))
-    certificate = optional_partition_certificate(artifact)
+    component_pins: dict[str, list[str]] = {}
+
+    def collect_pins(branch: str, manifest: FittedPipelineManifest) -> None:
+        """Retain only dependency strings, even if Spark rejects this component."""
+        component_pins[branch] = _manifest_requirements(manifest)
+
+    certificate = optional_partition_certificate(artifact, on_manifest=collect_pins)
+    # Optional certification also catches integrity errors. Fail closed before using pins.
+    verify_model_set_files(artifact)
     options, source_sha256 = pyfunc_environment(
-        directory, _set_requirements(artifact), spark_certified=bool(certificate)
+        directory, _set_requirements(artifact, component_pins), spark_certified=bool(certificate)
     )
     return {
         **options,
@@ -225,11 +239,16 @@ def _signature(artifact: ModelSetArtifact, *, spark_certified: bool = False) -> 
     )
 
 
-def _set_requirements(artifact: ModelSetArtifact) -> list[str]:
+def _set_requirements(
+    artifact: ModelSetArtifact, component_pins: dict[str, list[str]] | None = None
+) -> list[str]:
     """Merge component and captured composition pins without producer URLs or conflicts."""
     requirements: dict[str, str] = {}
     for component in artifact.manifest.components:
-        pins = pip_requirements(load_pipeline(artifact.directory / "components" / component.branch))
+        pins = component_pins.get(component.branch) if component_pins is not None else None
+        if pins is None:
+            path = artifact.directory / "components" / component.branch
+            pins = _manifest_requirements(load_pipeline(path).manifest)
         _merge_requirements(requirements, pins)
     source = read_bounded_artifact(artifact.directory / "composition.py", MAX_PROJECT_SOURCE_BYTES)
     _merge_requirements(requirements, source_project_requirements(source.decode("utf-8")))

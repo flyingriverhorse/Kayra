@@ -24,6 +24,7 @@ from skyulf.integrations.mlflow.shared._model_metadata import (
 
 from ....inference.fitted_pipeline import (
     FittedPipelineArtifact,
+    FittedPipelineManifest,
     load_pipeline,
 )
 from ....inference.pipeline_scoring import (
@@ -246,15 +247,16 @@ def _input_example(artifact: FittedPipelineArtifact) -> pd.DataFrame:
 
 def pip_requirements(artifact: FittedPipelineArtifact) -> list[str]:
     """Pin the fitted runtime and optional MLflow flavor for reproducible loading."""
+    return _manifest_requirements(artifact.manifest)
+
+
+def _manifest_requirements(manifest: FittedPipelineManifest) -> list[str]:
+    """Build ordered environment pins from the validated component metadata alone."""
     return list(
         dict.fromkeys(
             [
-                *artifact.manifest.project_requirements,
-                *(
-                    f"{name}=={value}"
-                    for name, value in artifact.manifest.requirements
-                    if name != "python"
-                ),
+                *manifest.project_requirements,
+                *(f"{name}=={value}" for name, value in manifest.requirements if name != "python"),
                 f"mlflow=={mlflow.__version__}",
             ]
         )
