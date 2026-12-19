@@ -1,6 +1,7 @@
 """A fitted local pipeline keeps its execution semantics when transported."""
 
 import json
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -104,6 +105,18 @@ def test_load_checks_runtime_once_per_artifact(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(fitted_pipeline, "runtime_requirements", record_runtime)
     artifact = fitted_pipeline.load_pipeline(path)
     assert checks == [artifact.manifest.requirements]
+
+
+def test_load_hashes_pipeline_payload_once(tmp_path) -> None:
+    """Rebuilding the manifest must reuse the digest of the verified pipeline bytes."""
+    from skyulf.inference import fitted_pipeline
+
+    pipeline, _ = _fitted_pipeline("pandas")
+    path = tmp_path / "local-artifact"
+    fitted_pipeline.save_pipeline(pipeline, path)
+    with patch.object(fitted_pipeline, "checksum", wraps=fitted_pipeline.checksum) as checksum:
+        fitted_pipeline.load_pipeline(path)
+    checksum.assert_called_once_with((path / "pipeline.pkl").read_bytes())
 
 
 def test_local_artifact_rejects_reordered_input(tmp_path) -> None:

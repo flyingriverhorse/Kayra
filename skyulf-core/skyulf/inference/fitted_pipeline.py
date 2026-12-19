@@ -24,13 +24,13 @@ from pydantic import (
 )
 from sklearn.base import is_classifier
 
-from ..core.portable_state import _bad_constant, _unique_object
 from ..core.schema import SkyulfSchema
 from ..pipeline import SkyulfPipeline
 from ..preprocessing._exclusion import is_exclusion_step
 from ..preprocessing._target_labels import original_labels
 from ._manifest import checksum, label_dtype, runtime_requirements
 from ._model_requirements import native_model_requirements
+from ._storage import parse_manifest, read_bounded
 from .project_code import MAX_PROJECT_SOURCE_BYTES, load_project_module, project_source_digest
 from .project_dependencies import (
     parse_project_requirements,
@@ -157,7 +157,7 @@ def _recorded_schemas(pipeline: SkyulfPipeline) -> tuple[SkyulfSchema, SkyulfSch
 
 def _manifest(
     pipeline: SkyulfPipeline,
-    payload: bytes,
+    pipeline_sha256: str,
     use_tuned_thresholds: bool,
     *,
     format_version: Literal[1, 2] = 2,
@@ -188,7 +188,7 @@ def _manifest(
         feature_columns=features.columns,
         feature_dtypes=tuple(features.dtypes.get(name, "unknown") for name in features.columns),
         requirements=runtime_requirements() if requirements is None else requirements,
-        pipeline_sha256=checksum(payload),
+        pipeline_sha256=pipeline_sha256,
         model_class=f"{type(model).__module__}.{type(model).__qualname__}",
         task="classification" if classification else "regression",
         classes=classes,
@@ -264,7 +264,7 @@ def save_pipeline(
     )
     if len(payload) > _MAX_PIPELINE_BYTES:
         raise ValueError("Local pipeline payload exceeds the size limit.")
-    manifest = _manifest(pipeline, payload, use_tuned_thresholds)
+    manifest = _manifest(pipeline, checksum(payload), use_tuned_thresholds)
     metadata = _manifest_bytes(manifest)
     if len(metadata) > _MAX_MANIFEST_BYTES:
         raise ValueError("Local pipeline manifest exceeds the size limit.")
@@ -294,11 +294,7 @@ def _manifest_bytes(manifest: FittedPipelineManifest) -> bytes:
 
 def read_bounded_artifact(path: Path, limit: int) -> bytes:
     """Limit artifact bytes before JSON or pickle decoding."""
-    with path.open("rb") as stream:
-        data = stream.read(limit + 1)
-    if len(data) > limit:
-        raise ValueError(f"Local artifact {path.name} exceeds the size limit.")
-    return data
+    return read_bounded(path, limit)
 
 
 def load_pipeline(path: str | Path) -> FittedPipelineArtifact:
@@ -311,18 +307,15 @@ def load_pipeline(path: str | Path) -> FittedPipelineArtifact:
     """
     source = Path(path)
     metadata = read_bounded_artifact(source / "manifest.json", _MAX_MANIFEST_BYTES)
-    document = json.loads(
-        metadata.decode("utf-8"), object_pairs_hook=_unique_object, parse_constant=_bad_constant
-    )
-    if type(document) is not dict or type(document.get("format_version")) is not int:
-        raise ValueError("Invalid local artifact format_version.")
+    document = parse_manifest(metadata.decode("utf-8"), "local artifact")
     manifest = FittedPipelineManifest.model_validate_json(
         _expanded_manifest_json(metadata, document)
     )
     _validate_manifest_schema(manifest)
     _check_runtime(manifest)
     payload = read_bounded_artifact(source / "pipeline.pkl", _MAX_PIPELINE_BYTES)
-    if checksum(payload) != manifest.pipeline_sha256:
+    pipeline_sha256 = checksum(payload)
+    if pipeline_sha256 != manifest.pipeline_sha256:
         raise ValueError("Local pipeline payload checksum mismatch.")
     if manifest.project_source_sha256 is not None:
         code = read_bounded_artifact(source / "preprocessing.py", MAX_PROJECT_SOURCE_BYTES).decode(
@@ -334,7 +327,7 @@ def load_pipeline(path: str | Path) -> FittedPipelineArtifact:
     pipeline = _load_pipeline_payload(payload, manifest)
     reconstructed = _manifest(
         pipeline,
-        payload,
+        pipeline_sha256,
         manifest.use_tuned_thresholds,
         format_version=manifest.format_version,
         # _check_runtime validated the saved pins, including allowed Python patch differences.
