@@ -307,55 +307,25 @@ def _add_multiclass_roc_pr_auc_metrics(
     Each metric is computed in isolation so a single failure omits only that
     metric (with a warning) instead of dropping the whole group.
     """
-    # OVR variants — the weighted and macro forms share nothing, so compute both
-    # independently; keep the legacy ``roc_auc_weighted`` alias for compat.
-    _try_add_metric(
-        metrics,
-        "roc_auc_ovr_weighted",
-        roc_auc_score,
-        y_arr,
-        proba,
-        multi_class="ovr",
-        average="weighted",
-        labels=classes,
-        omitted_metrics=omitted_metrics,
-    )
-    if "roc_auc_ovr_weighted" in metrics:
-        metrics["roc_auc_weighted"] = metrics["roc_auc_ovr_weighted"]  # kept for backward compat
-    _try_add_metric(
-        metrics,
-        "roc_auc_ovr",
-        roc_auc_score,
-        y_arr,
-        proba,
-        multi_class="ovr",
-        average="macro",
-        labels=classes,
-        omitted_metrics=omitted_metrics,
-    )
-    # OVO variants
-    _try_add_metric(
-        metrics,
-        "roc_auc_ovo",
-        roc_auc_score,
-        y_arr,
-        proba,
-        multi_class="ovo",
-        average="macro",
-        labels=classes,
-        omitted_metrics=omitted_metrics,
-    )
-    _try_add_metric(
-        metrics,
-        "roc_auc_ovo_weighted",
-        roc_auc_score,
-        y_arr,
-        proba,
-        multi_class="ovo",
-        average="weighted",
-        labels=classes,
-        omitted_metrics=omitted_metrics,
-    )
+    for key, strategy, average in (
+        ("roc_auc_ovr_weighted", "ovr", "weighted"),
+        ("roc_auc_ovr", "ovr", "macro"),
+        ("roc_auc_ovo", "ovo", "macro"),
+        ("roc_auc_ovo_weighted", "ovo", "weighted"),
+    ):
+        _try_add_metric(
+            metrics,
+            key,
+            roc_auc_score,
+            y_arr,
+            proba,
+            multi_class=strategy,
+            average=average,
+            labels=classes,
+            omitted_metrics=omitted_metrics,
+        )
+        if key == "roc_auc_ovr_weighted" and key in metrics:
+            metrics["roc_auc_weighted"] = metrics[key]
     _try_add_metric(
         metrics,
         "pr_auc_weighted",

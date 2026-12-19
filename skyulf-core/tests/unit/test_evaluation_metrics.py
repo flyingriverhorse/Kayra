@@ -119,11 +119,37 @@ def test_classification_metrics_multiclass_has_ovr_and_ovo_variants(multiclass_d
     """Multiclass predictions should produce OVR/OVO roc_auc variants, not binary keys."""
     model, X, y = multiclass_data
     metrics = calculate_classification_metrics(model, X, y)
-    assert "roc_auc_ovr" in metrics
-    assert "roc_auc_ovo" in metrics
-    assert "roc_auc_ovr_weighted" in metrics
-    assert "roc_auc_ovo_weighted" in metrics
-    assert "roc_auc" not in metrics
+    assert [key for key in metrics if key.startswith("roc_auc")] == [
+        "roc_auc_ovr_weighted",
+        "roc_auc_weighted",
+        "roc_auc_ovr",
+        "roc_auc_ovo",
+        "roc_auc_ovo_weighted",
+    ]
+    assert metrics["roc_auc_weighted"] == metrics["roc_auc_ovr_weighted"]
+
+
+def test_multiclass_weighted_ovr_failure_omits_its_alias_only(monkeypatch, multiclass_data):
+    """A failed weighted OVR must leave other ROC variants and PR-AUC available."""
+    model, X, y = multiclass_data
+
+    def selective_score(*args, **kwargs):
+        """Simulate a scorer that rejects only weighted one-vs-rest."""
+        if kwargs["multi_class"] == "ovr" and kwargs["average"] == "weighted":
+            raise ValueError("weighted OVR unavailable")
+        return roc_auc_score(*args, **kwargs)
+
+    monkeypatch.setattr(metrics_mod, "roc_auc_score", selective_score)
+    omitted = {}
+    metrics = calculate_classification_metrics(model, X, y, omitted_metrics=omitted)
+    assert omitted == {"roc_auc_ovr_weighted": "weighted OVR unavailable"}
+    assert "roc_auc_ovr_weighted" not in metrics and "roc_auc_weighted" not in metrics
+    assert {
+        "roc_auc_ovr",
+        "roc_auc_ovo",
+        "roc_auc_ovo_weighted",
+        "pr_auc_weighted",
+    } <= metrics.keys()
 
 
 def test_classification_metrics_multiclass_survives_fold_missing_a_trained_class(multiclass_data):
