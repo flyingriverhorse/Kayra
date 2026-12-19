@@ -65,15 +65,30 @@ def test_actual_named_spark_udf_matches_local_and_reuses_workers(
         )
         query.insert(0, "id", np.arange(len(query), dtype="int64") + 2**53)
         frame = spark.createDataFrame(query).repartition(3)
-        actual = predict_spark_pyfunc(
-            spark,
-            frame,
-            model_uri=f"models:/spark_model/{registered.version}",
-            artifact=artifact,
-            record_key_columns=("id",),
-            env_manager="local",
-        )
+
+        def score(source):
+            """Use identical worker settings for nonempty, empty and malformed inputs."""
+            return predict_spark_pyfunc(
+                spark,
+                source,
+                model_uri=f"models:/spark_model/{registered.version}",
+                artifact=artifact,
+                record_key_columns=("id",),
+                env_manager="local",
+                prediction_batch_rows=2,
+            )
+
+        with pytest.raises(ValueError, match="missing required columns.*z"):
+            score(frame.drop("z"))
+        actual = score(frame)
         expected = score_pipeline(query[["x", "z"]], artifact)
+        assert actual.columns == ["id", *expected.columns]
+        expected_types = ["bigint", "string" if task == "classification" else "double"]
+        expected_types.extend(["double"] * (len(expected.columns) - 1))
+        assert [dtype for _, dtype in actual.dtypes] == expected_types
+        empty = score(frame.limit(0))
+        assert empty.schema == actual.schema
+        assert empty.collect() == []
         for _ in range(2):
             # Only this bounded fixture is collected; production adapter retains a Spark frame.
             rows = actual.orderBy("id").collect()
