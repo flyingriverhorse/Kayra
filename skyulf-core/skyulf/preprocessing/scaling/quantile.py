@@ -12,11 +12,10 @@ from ...types import DEFAULT_RANDOM_STATE
 from ...utils import user_picked_no_columns
 from .._artifacts import QuantileTransformerArtifact
 from .._schema import SkyulfSchema
-from ..base import BaseApplier, BaseCalculator, apply_method, fit_method
-from ..dispatcher import apply_dual_engine
+from ..base import BaseCalculator, fit_method
+from ._common import local_scaler_capability
 from ._sklearn import (
-    apply_scaler_pandas,
-    apply_scaler_polars,
+    _SklearnScalerApplier,
     scaler_fit_values,
     scaler_output_schema,
     validate_scaler_object,
@@ -54,7 +53,7 @@ def _validate_quantile_references(transformer: QuantileTransformer) -> None:
         raise ValueError("Fitted quantile output_distribution must be uniform or normal.")
 
 
-class QuantileTransformerApplier(BaseApplier):
+class QuantileTransformerApplier(_SklearnScalerApplier):
     """Replay the learned marginal distributions without fitting on inference requests."""
 
     @staticmethod
@@ -69,18 +68,8 @@ class QuantileTransformerApplier(BaseApplier):
     @staticmethod
     def inference_capability(state: dict, *, engine: str) -> ExecutionCapability | None:
         """Describe local row-preserving replay without granting worker execution."""
-        if engine not in ("pandas", "polars"):
-            return None
-        QuantileTransformerApplier.validate_inference_state(state)
-        return ExecutionCapability(engine, "apply", "local", "preserve", "row")
-
-    @apply_method
-    def apply(self, X: Any, y: Any, params: dict[str, Any]) -> Any:
-        """Transform saved columns on the request's engine and preserve paired labels."""
-        return apply_dual_engine(
-            (X, y) if y is not None else X,
-            params,
-            {"pandas": apply_scaler_pandas, "polars": apply_scaler_polars},
+        return local_scaler_capability(
+            state, engine, QuantileTransformerApplier.validate_inference_state
         )
 
 

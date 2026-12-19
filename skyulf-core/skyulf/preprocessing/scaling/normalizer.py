@@ -10,18 +10,17 @@ from ...registry import NodeRegistry
 from ...utils import user_picked_no_columns
 from .._artifacts import NormalizerArtifact
 from .._schema import SkyulfSchema
-from ..base import BaseApplier, BaseCalculator, apply_method, fit_method
-from ..dispatcher import apply_dual_engine
+from ..base import BaseCalculator, fit_method
+from ._common import local_scaler_capability
 from ._sklearn import (
-    apply_scaler_pandas,
-    apply_scaler_polars,
+    _SklearnScalerApplier,
     scaler_fit_values,
     scaler_output_schema,
     validate_scaler_object,
 )
 
 
-class NormalizerApplier(BaseApplier):
+class NormalizerApplier(_SklearnScalerApplier):
     """Normalize each row with the saved norm and selected feature axes."""
 
     @staticmethod
@@ -35,19 +34,7 @@ class NormalizerApplier(BaseApplier):
     @staticmethod
     def inference_capability(state: dict, *, engine: str) -> ExecutionCapability | None:
         """Describe local row normalization without granting worker execution."""
-        if engine not in ("pandas", "polars"):
-            return None
-        NormalizerApplier.validate_inference_state(state)
-        return ExecutionCapability(engine, "apply", "local", "preserve", "row")
-
-    @apply_method
-    def apply(self, X: Any, y: Any, params: dict[str, Any]) -> Any:
-        """Normalize selected columns on the active engine while retaining paired labels."""
-        return apply_dual_engine(
-            (X, y) if y is not None else X,
-            params,
-            {"pandas": apply_scaler_pandas, "polars": apply_scaler_polars},
-        )
+        return local_scaler_capability(state, engine, NormalizerApplier.validate_inference_state)
 
 
 @NodeRegistry.register("Normalizer", NormalizerApplier)

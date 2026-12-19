@@ -17,13 +17,11 @@ from .._artifacts import MinMaxScalerArtifact
 from .._fitted_validation import _columns, _fields, fitted_columns
 from .._helpers import (
     decimal_columns_to_float,
-    promote_configured_columns_to_float64,
     resolve_valid_columns,
 )
-from .._schema import SkyulfSchema
-from ..base import BaseApplier, BaseCalculator, apply_method, fit_method
+from ..base import BaseApplier, apply_method, fit_method
 from ..dispatcher import apply_dual_engine
-from ._common import fit_scaler, validate_scaling_range
+from ._common import _ScalerCalculator, fit_scaler, validate_scaling_range
 
 
 class MinMaxScalerApplier(BaseApplier):
@@ -105,14 +103,8 @@ class MinMaxScalerApplier(BaseApplier):
     params={"feature_range": [0, 1], "clip": False, "columns": []},
     learns_from_data=True,
 )
-class MinMaxScalerCalculator(BaseCalculator):
+class MinMaxScalerCalculator(_ScalerCalculator):
     """Fit scale/offset statistics that map the data into ``feature_range``."""
-
-    def infer_output_schema(
-        self, input_schema: SkyulfSchema, config: dict[str, Any]
-    ) -> SkyulfSchema:
-        """Return a schema with transformed columns promoted to ``float64``."""
-        return promote_configured_columns_to_float64(input_schema, config)
 
     @fit_method
     def fit(self, X: Any, _y: Any, config: dict[str, Any]) -> MinMaxScalerArtifact:  # pylint: disable=arguments-differ

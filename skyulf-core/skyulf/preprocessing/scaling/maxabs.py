@@ -14,16 +14,16 @@ from .._artifacts import MaxAbsScalerArtifact
 from .._fitted_validation import _columns, local_state_fields
 from .._helpers import (
     decimal_columns_to_float,
-    promote_configured_columns_to_float64,
     resolve_valid_columns,
     safe_scale,
 )
-from .._schema import SkyulfSchema
-from ..base import BaseApplier, BaseCalculator, apply_method, fit_method
+from ..base import BaseApplier, apply_method, fit_method
 from ..dispatcher import apply_dual_engine
 from ._common import (
+    _ScalerCalculator,
     divide_polars_column,
     fit_scaler,
+    local_scaler_capability,
     validate_scaler_vector,
 )
 
@@ -45,10 +45,7 @@ class MaxAbsScalerApplier(BaseApplier):
     @staticmethod
     def inference_capability(state: dict, *, engine: str) -> ExecutionCapability | None:
         """Describe local saved apply context without granting worker execution."""
-        if engine not in ("pandas", "polars"):
-            return None
-        MaxAbsScalerApplier.validate_inference_state(state)
-        return ExecutionCapability(engine, "apply", "local", "preserve", "row")
+        return local_scaler_capability(state, engine, MaxAbsScalerApplier.validate_inference_state)
 
     @apply_method
     def apply(self, X: Any, _y: Any, params: dict[str, Any]) -> Any:  # pylint: disable=arguments-differ
@@ -103,14 +100,8 @@ class MaxAbsScalerApplier(BaseApplier):
     params={"columns": []},
     learns_from_data=True,
 )
-class MaxAbsScalerCalculator(BaseCalculator):
+class MaxAbsScalerCalculator(_ScalerCalculator):
     """Fit per-column maximum-absolute-value statistics via sklearn's ``MaxAbsScaler``."""
-
-    def infer_output_schema(
-        self, input_schema: SkyulfSchema, config: dict[str, Any]
-    ) -> SkyulfSchema:
-        """Return a schema with transformed columns promoted to ``float64``."""
-        return promote_configured_columns_to_float64(input_schema, config)
 
     @fit_method
     def fit(self, X: Any, _y: Any, config: dict[str, Any]) -> MaxAbsScalerArtifact:  # pylint: disable=arguments-differ

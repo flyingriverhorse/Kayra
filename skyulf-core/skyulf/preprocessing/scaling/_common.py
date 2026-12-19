@@ -15,9 +15,36 @@ from typing import Any
 import numpy as np
 import polars as pl
 
+from ...core.capabilities import ExecutionCapability
+from ...core.schema import SkyulfSchema
 from ...utils import detect_numeric_columns, resolve_columns, user_picked_no_columns
-from .._helpers import decimal_columns_to_float
+from .._helpers import decimal_columns_to_float, promote_configured_columns_to_float64
+from ..base import BaseCalculator
 from ..dispatcher import FitFunction, fit_dual_engine
+
+
+class _ScalerCalculator(BaseCalculator):
+    """Predict float promotion unless every configured scaling operation is off."""
+
+    _scale_flags: tuple[str, ...] = ()
+
+    def infer_output_schema(
+        self, input_schema: SkyulfSchema, config: dict[str, Any]
+    ) -> SkyulfSchema:
+        """Leave disabled centering and scaling as a schema-preserving no-op."""
+        if self._scale_flags and not any(config.get(flag, True) for flag in self._scale_flags):
+            return input_schema
+        return promote_configured_columns_to_float64(input_schema, config)
+
+
+def local_scaler_capability(
+    state: dict, engine: str, validate: Callable[[dict], dict]
+) -> ExecutionCapability | None:
+    """Check saved state only on engines supported by the local scaler hook."""
+    if engine not in ("pandas", "polars"):
+        return None
+    validate(state)
+    return ExecutionCapability(engine, "apply", "local", "preserve", "row")
 
 
 def divide_polars_column(X: Any, column: pl.Expr | pl.Series, scale: Any) -> Any:

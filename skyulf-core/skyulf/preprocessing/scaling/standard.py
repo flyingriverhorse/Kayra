@@ -16,14 +16,12 @@ from .._artifacts import StandardScalerArtifact
 from .._fitted_validation import portable_config
 from .._helpers import (
     decimal_columns_to_float,
-    promote_configured_columns_to_float64,
     resolve_valid_columns,
     safe_scale,
 )
-from .._schema import SkyulfSchema
-from ..base import BaseApplier, BaseCalculator, apply_method, fit_method
+from ..base import BaseApplier, apply_method, fit_method
 from ..dispatcher import apply_dual_engine
-from ._common import fit_scaler
+from ._common import _ScalerCalculator, fit_scaler
 from ._spark_standard import apply_spark_standard, fit_spark_standard
 
 logger = logging.getLogger(__name__)
@@ -191,7 +189,7 @@ class StandardScalerApplier(BaseApplier):
     params={"columns": [], "with_mean": True, "with_std": True},
     learns_from_data=True,
 )
-class StandardScalerCalculator(BaseCalculator):
+class StandardScalerCalculator(_ScalerCalculator):
     """Fit per-column statistics using sklearn locally or native Spark aggregates.
 
     Spark uses population variance (``ddof=0``), ignores null/NaN observations,
@@ -200,13 +198,7 @@ class StandardScalerCalculator(BaseCalculator):
     selected features with zero training rows cannot be fitted.
     """
 
-    def infer_output_schema(
-        self, input_schema: SkyulfSchema, config: dict[str, Any]
-    ) -> SkyulfSchema:
-        """Return a schema with touched numeric columns promoted to ``float64``."""
-        if not (config.get("with_mean", True) or config.get("with_std", True)):
-            return input_schema
-        return promote_configured_columns_to_float64(input_schema, config)
+    _scale_flags = ("with_mean", "with_std")
 
     @fit_method
     def fit(self, X: Any, _y: Any, config: dict[str, Any]) -> StandardScalerArtifact:  # pylint: disable=arguments-differ
