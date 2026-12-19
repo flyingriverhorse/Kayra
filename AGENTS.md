@@ -10,8 +10,8 @@ traps.
 
 Three layers, strict dependency direction: `frontend` → (HTTP) → `backend` → (import) → `skyulf-core`.
 
-- **`skyulf-core/`** — standalone ML library. Stateless `Calculator`/`Applier` node pairs wrapping pandas/numpy/scikit-learn. No FastAPI, no Celery, no DB, no filesystem access. pandas-only (never polars).
-- **`backend/`** — FastAPI + Celery API server. User requests, file uploads, DB, async job execution. Uses `polars` for ingestion/ETL; the polars↔pandas boundary is `backend/services/data_service.py` — never pass a polars DataFrame into a core node.
+- **`skyulf-core/`** — standalone ML library. Keep `Calculator`/`Applier` pairs stateless and free of FastAPI, Celery, DB and filesystem access. Existing dual-engine nodes accept pandas and Polars through the engine dispatcher. Respect each node's declared capabilities and test both engines when changing a shared path. See [Compute engines](skyulf-core/README.md#compute-engines-pandas--polars).
+- **`backend/`** — FastAPI + Celery API server. User requests, file uploads, DB, async job execution. Keep ingestion and engine selection in `backend/services/data_service.py`. Preserve the selected engine for supported nodes and convert to pandas at pandas-only boundaries.
 - **`frontend/ml-canvas/`** — React + TypeScript + React Flow canvas. Talks to backend via REST. New node types must be registered in `src/core/registry/init.ts`.
 
 Key flows: job lifecycle (upload → ETL → pipeline run → results), hyperparameter tuning, drift detection, threshold tuning.
