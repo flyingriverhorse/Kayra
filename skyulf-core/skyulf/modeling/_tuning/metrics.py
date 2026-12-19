@@ -12,9 +12,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from sklearn.metrics import average_precision_score, get_scorer, make_scorer
-from sklearn.preprocessing import label_binarize
 
-from .._evaluation.metrics import geometric_mean_score
+from .._evaluation.metrics import ROC_AUC_VARIANTS, geometric_mean_score, weighted_multiclass_pr_auc
 from .schemas import TuningConfig
 
 _CLASSIFICATION_ALIASES = {
@@ -25,10 +24,7 @@ _CLASSIFICATION_ALIASES = {
     "precision": "precision",
     "recall": "recall",
     "roc_auc": "roc_auc",
-    "roc_auc_ovr": "roc_auc_ovr",
-    "roc_auc_ovo": "roc_auc_ovo",
-    "roc_auc_ovr_weighted": "roc_auc_ovr_weighted",
-    "roc_auc_ovo_weighted": "roc_auc_ovo_weighted",
+    **{name: name for name in ROC_AUC_VARIANTS},
     "pr_auc": "average_precision",
     "log_loss": "neg_log_loss",
     "matthews_corrcoef": "matthews_corrcoef",
@@ -68,9 +64,7 @@ def _weighted_pr_auc(estimator: Any, X: Any, y_true: Any) -> float:
     if len(classes) == 2:
         pos_probs = proba if proba.ndim == 1 else proba[:, 1]
         return average_precision_score(y_true, pos_probs, pos_label=classes[1])
-    return average_precision_score(
-        label_binarize(y_true, classes=classes), proba, average="weighted"
-    )
+    return weighted_multiclass_pr_auc(y_true, proba, classes)
 
 
 def _pr_auc_weighted_scorer() -> Any:

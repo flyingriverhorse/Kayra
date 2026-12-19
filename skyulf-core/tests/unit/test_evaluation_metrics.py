@@ -1,5 +1,7 @@
 """Tests for skyulf.modeling._evaluation.metrics — verified against sklearn/hand-computed values."""
 
+from unittest.mock import Mock
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -41,6 +43,24 @@ def multiclass_data():
     y = pd.Series(np.tile([0, 1, 2], 30), name="target")
     model = DecisionTreeClassifier(random_state=0).fit(X, y)
     return model, X, y
+
+
+def test_weighted_metrics_share_one_class_count_pass(monkeypatch, multiclass_data):
+    """Computing precision, recall and F1 independently would count every class three times."""
+    model, X, y = multiclass_data
+    predicted = model.predict(X)
+    predicted[:15] = 0
+    expected = metrics_mod.sklearn_metrics.precision_recall_fscore_support(
+        y, predicted, average="weighted", zero_division=0
+    )
+    count = Mock(wraps=metrics_mod.sklearn_metrics.precision_recall_fscore_support)
+    monkeypatch.setattr(metrics_mod.sklearn_metrics, "precision_recall_fscore_support", count)
+    result = calculate_classification_metrics(model, X, y, predictions=predicted)
+    count.assert_called_once()
+    assert (
+        tuple(result[key] for key in ("precision_weighted", "recall_weighted", "f1_weighted"))
+        == expected[:3]
+    )
 
 
 def test_classification_metrics_accuracy_matches_sklearn(binary_data):

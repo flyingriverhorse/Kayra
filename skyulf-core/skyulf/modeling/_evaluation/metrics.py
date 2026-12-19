@@ -47,6 +47,8 @@ if _imblearn_metrics is not None:
 DEFAULT_SILHOUETTE_SAMPLE_SIZE = 10_000
 DEFAULT_SILHOUETTE_RANDOM_STATE = 42
 _NAN_CLUSTER_LABEL = object()
+# These spellings and their order are shared by tuning and binary evaluation.
+ROC_AUC_VARIANTS = ("roc_auc_ovr", "roc_auc_ovo", "roc_auc_ovr_weighted", "roc_auc_ovo_weighted")
 SilhouetteSampleSize = int | np.integer[Any]
 
 
@@ -198,18 +200,17 @@ def calculate_classification_metrics(
     # For metrics calculation, we might need numpy arrays for y
     y_arr = y_np
 
-    metrics: dict[str, float] = {
+    metrics = {
         "accuracy": float(accuracy_score(y_arr, predictions)),
         "balanced_accuracy": float(balanced_accuracy_score(y_arr, predictions)),
-        "precision_weighted": float(
-            precision_score(y_arr, predictions, average="weighted", zero_division=0)
-        ),
-        "recall_weighted": float(
-            recall_score(y_arr, predictions, average="weighted", zero_division=0)
-        ),
-        "f1_weighted": float(f1_score(y_arr, predictions, average="weighted", zero_division=0)),
-        "matthews_corrcoef": float(matthews_corrcoef(y_arr, predictions)),
     }
+    precision, recall, f1, _ = sklearn_metrics.precision_recall_fscore_support(
+        y_arr, predictions, average="weighted", zero_division=0
+    )
+    metrics["precision_weighted"] = float(precision)
+    metrics["recall_weighted"] = float(recall)
+    metrics["f1_weighted"] = float(f1)
+    metrics["matthews_corrcoef"] = float(matthews_corrcoef(y_arr, predictions))
 
     _add_binary_unweighted_metrics(metrics, model, y_arr, predictions, omitted_metrics)
 
@@ -288,7 +289,7 @@ def _add_binary_unweighted_metrics(
         )
 
 
-def _weighted_pr_auc(y_arr: Any, proba: Any, classes: Any) -> float:
+def weighted_multiclass_pr_auc(y_arr: Any, proba: Any, classes: Any) -> float:
     """Multiclass weighted PR-AUC: binarize labels, then weighted average precision."""
     y_indicator = label_binarize(y_arr, classes=classes)
     return average_precision_score(y_indicator, proba, average="weighted")
@@ -329,7 +330,7 @@ def _add_multiclass_roc_pr_auc_metrics(
     _try_add_metric(
         metrics,
         "pr_auc_weighted",
-        _weighted_pr_auc,
+        weighted_multiclass_pr_auc,
         y_arr,
         proba,
         classes,
@@ -390,13 +391,7 @@ def _add_roc_pr_auc_metrics(
 def _add_binary_probability_aliases(metrics: dict[str, float]) -> None:
     """Expose admitted binary AUC names with the same positive-class score semantics."""
     if "roc_auc" in metrics:
-        for name in (
-            "roc_auc_weighted",
-            "roc_auc_ovr",
-            "roc_auc_ovo",
-            "roc_auc_ovr_weighted",
-            "roc_auc_ovo_weighted",
-        ):
+        for name in ("roc_auc_weighted", *ROC_AUC_VARIANTS):
             metrics[name] = metrics["roc_auc"]
     if "pr_auc" in metrics:
         metrics["pr_auc_weighted"] = metrics["pr_auc"]
