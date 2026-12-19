@@ -1,6 +1,7 @@
 """Worker-side Python feature engineering must preserve local predictions."""
 
 from dataclasses import replace
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -47,7 +48,12 @@ def test_python_pipeline_matches_local_for_each_training_engine(
     old_limit = spark.conf.get("spark.sql.execution.arrow.maxRecordsPerBatch")
     spark.conf.set("spark.sql.execution.arrow.maxRecordsPerBatch", str(arrow_rows))
     try:
-        rows = _predict(frame, regression_bundle).orderBy("id").collect()
+        with patch.object(
+            FeatureEngineer, "from_state", wraps=FeatureEngineer.from_state
+        ) as restore:
+            predictions = _predict(frame, regression_bundle)
+        assert restore.call_count == 1
+        rows = predictions.orderBy("id").collect()
     finally:
         spark.conf.set("spark.sql.execution.arrow.maxRecordsPerBatch", old_limit)
     np.testing.assert_allclose([row.prediction for row in rows], expected.prediction, rtol=1e-10)

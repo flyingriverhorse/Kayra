@@ -19,7 +19,13 @@ from ..preprocessing._spark import (
 from ..preprocessing.pipeline import FeatureEngineer
 from ._manifest import BundleManifest, check_runtime, checksum
 from ._model import load_model
-from .bundle import InferenceBundle, _predict_features, _validate_frame, validate_bundle_contract
+from .bundle import (
+    InferenceBundle,
+    _predict_features,
+    _validate_frame,
+    _validated_engineer,
+    validate_bundle_contract,
+)
 
 
 def predict_spark(
@@ -51,7 +57,11 @@ def predict_spark(
     Estimator pickle payloads must come from a trusted producer.
     """
     _validate_execution(frame_spec, options, mode)
-    validate_bundle_contract(bundle, options)
+    if mode == "python_pipeline":
+        python_engineer = _validated_engineer(bundle, options)
+    else:
+        validate_bundle_contract(bundle, options)
+        python_engineer = None
     manifest = bundle.manifest
     if manifest.input_stage != "raw":
         raise ValueError(f"{mode} currently requires a raw input_stage bundle.")
@@ -62,8 +72,10 @@ def predict_spark(
         )
     _validate_names_and_keys(native, manifest, frame_spec)
     selected = _select_input(native, manifest, frame_spec, mode)
-    if mode == "python_pipeline":
-        return _predict_python_pipeline(native, selected, bundle, frame_spec, options)
+    if python_engineer is not None:
+        return _predict_python_pipeline(
+            native, selected, bundle, frame_spec, options, python_engineer
+        )
     return _predict_native_features(native, selected, bundle, frame_spec, options)
 
 
@@ -105,14 +117,11 @@ def _predict_python_pipeline(
     bundle: InferenceBundle,
     frame_spec: FrameSpec,
     options: ExecutionOptions,
+    engineer: FeatureEngineer,
 ) -> Any:
     """Validate worker-local FE and key transport before distributing frozen payloads."""
     manifest = bundle.manifest
     _validate_python_input_transport(native, manifest)
-    engineer = FeatureEngineer.from_state(
-        bundle.feature_state,
-        execution_options=ExecutionOptions("pandas", state_max_bytes=options.state_max_bytes),
-    )
     _validate_python_pipeline(engineer)
     _validate_keys(native, frame_spec)
     worker = _python_pipeline_prediction_iterator(
