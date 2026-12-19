@@ -12,13 +12,15 @@ from skyulf.integrations.databricks.lifecycle.workflow import (
     bind_target_name,
     resolve_target_config,
 )
-from skyulf.integrations.databricks.projects import workflow_config
 from skyulf.integrations.databricks.projects.project import load_project_workflow
 from skyulf.integrations.databricks.projects.source_validation import (
     query_source_sql,
     validate_project_sources,
 )
-from skyulf.integrations.databricks.projects.workflow_config import preview_workflow_config
+from skyulf.integrations.databricks.projects.workflow_config import (
+    preview_sections,
+    preview_workflow_config,
+)
 from skyulf.integrations.databricks.projects.yaml_config import (
     project_config_path,
     read_workflow_config,
@@ -27,23 +29,13 @@ from skyulf.modeling.base import BaseModelCalculator
 from skyulf.registry import NodeRegistry
 
 
-def _sections(config, action):
-    """Keep projects using the pinned Core 0.9.7 preview API runnable."""
-    if hasattr(workflow_config, "preview_sections"):
-        return workflow_config.preview_sections(config, action=action)
-    return (
-        workflow_config.preview_summary(config, action=action),
-        preview_workflow_config(config, action=action),
-    )
-
-
 def _preview(config, action):
     """Show every requested candidate, including its independent preprocessing and search."""
     if config.get("training_layout") != "model_competition":
-        return "\n\n".join(_sections(config, action=action))
+        return "\n\n".join(preview_sections(config, action=action))
     candidates = iter(config["competition"]["candidates"].items())
     first_name, first = next(candidates)
-    summary, details = _sections({**config, "pipeline": first["pipeline"]}, action=action)
+    summary, details = preview_sections({**config, "pipeline": first["pipeline"]}, action=action)
     lines = [
         summary,
         "",

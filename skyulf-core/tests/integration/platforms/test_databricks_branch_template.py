@@ -12,6 +12,7 @@ from unittest.mock import Mock
 
 import pytest
 import yaml
+from packaging.requirements import Requirement
 
 TEMPLATE = Path(__file__).resolve().parents[3] / "templates/databricks/template/{{.project_name}}"
 
@@ -28,16 +29,21 @@ def test_bundle_requirement_matches_core_release_version():
         and isinstance(node.func, ast.Name)
         and node.func.id == "setup"
     )
-    version = ast.literal_eval(next(item.value for item in setup.keywords if item.arg == "version"))
-    requirements = (TEMPLATE / "deployment/requirements.txt.tmpl").read_text()
-    assert f"skyulf-core[mlflow]=={version}" in requirements.splitlines()
+    keywords = {item.arg: item.value for item in setup.keywords}
+    version = ast.literal_eval(keywords["version"])
+    extras = ast.literal_eval(keywords["extras_require"])
+    mlflow = next(Requirement(spec) for spec in extras["mlflow"] if spec.startswith("mlflow"))
+    requirements = (TEMPLATE / "deployment/requirements.txt.tmpl").read_text().splitlines()
+    (pin,) = [line.removeprefix("mlflow==") for line in requirements if line.startswith("mlflow==")]
+    assert pin in mlflow.specifier
+    assert f"skyulf-core[mlflow]=={version}" in requirements
     assert not (TEMPLATE / "deployment/artifact.json").exists()
     bundle = yaml.safe_load(
         (TEMPLATE / "databricks.yml.tmpl").read_text().replace("{{.project_name}}", "release_check")
     )
     assert "artifacts" not in bundle
-    assert f"Skyulf {version} Bundle:" in (TEMPLATE / "README.md.tmpl").read_text()
     readme = (TEMPLATE / "README.md.tmpl").read_text(encoding="utf-8")
+    assert f"Skyulf {version} Bundle:" in readme
     assert f"skyulf-core[mlflow]=={version}" in readme
 
 

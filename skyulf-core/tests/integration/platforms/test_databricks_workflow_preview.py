@@ -46,16 +46,20 @@ def test_combined_preview_reuses_validation_without_changing_text(workflow_confi
     assert [call.kwargs["action"] for call in validate.call_args_list] == actions
 
 
-def test_generated_preview_supports_pinned_core(tmp_path, monkeypatch, workflow_config):
-    """Projects installed with Core 0.9.7 must still show both preview sections."""
+def test_generated_preview_validates_both_sections_once(tmp_path, workflow_config):
+    """The generated tool must reuse the validation performed by Core's combined preview."""
     from test_databricks_bundle_generation import _generate_project
 
     from skyulf.integrations.databricks.projects import workflow_config as workflow
 
     project = _generate_project(tmp_path)
-    monkeypatch.delattr(workflow, "preview_sections")
     tool = runpy.run_path(str(project / "src/tools/preview.py"))
-    assert tool["_preview"](workflow_config, "score") == "\n\n".join(
+    with patch.object(
+        workflow, "validate_workflow_config", wraps=workflow.validate_workflow_config
+    ) as validate:
+        report = tool["_preview"](workflow_config, "score")
+    assert [call.kwargs["action"] for call in validate.call_args_list] == ["score", "train"]
+    assert report == "\n\n".join(
         (preview_summary(workflow_config), preview_workflow_config(workflow_config))
     )
 
