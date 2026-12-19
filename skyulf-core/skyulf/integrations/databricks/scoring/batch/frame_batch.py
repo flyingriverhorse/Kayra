@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import pandas as pd
 import polars as pl
 
-from skyulf.integrations.databricks.shared._frames import bounded_frame, frame_bytes
+from skyulf.integrations.databricks.shared._frames import bounded_frame, frame_bytes, output_scalar
 
 from .....data.dataset import SplitDataset
 from .....inference.fitted_pipeline import (
@@ -139,15 +139,7 @@ def score_source(spark: Any, spec: SourceSpec, prepared: PreparedWorkflow) -> Sc
     )
     if len(predictions) != len(frame):
         raise ValueError("Prediction changed source row membership.")
-    result = pd.concat(
-        [
-            frame.loc[:, list(spec.record_key_columns)].reset_index(drop=True),
-            predictions.reset_index(drop=True),
-        ],
-        axis=1,
-    )
-    if frame_bytes(result) > spec.max_bytes:
-        raise ValueError("Prediction result exceeds max_bytes.")
+    result = keyed_predictions(frame, predictions, spec.record_key_columns, spec.max_bytes)
     diagnostics: dict[str, str | int] = {
         "source_table": spec.table,
         "source_version": spec.version,
@@ -160,6 +152,30 @@ def score_source(spark: Any, spec: SourceSpec, prepared: PreparedWorkflow) -> Sc
     }
     diagnostics |= scoring_counts(predictions)
     return ScoreResult(result, diagnostics)
+
+
+def keyed_predictions(
+    frame: pd.DataFrame, predictions: pd.DataFrame, keys: tuple[str, ...], max_bytes: int
+) -> pd.DataFrame:
+    """Pair keys and predictions by position and enforce the combined byte budget."""
+    result = pd.concat(
+        [
+            frame.loc[:, list(keys)].reset_index(drop=True),
+            predictions.reset_index(drop=True),
+        ],
+        axis=1,
+    )
+    if frame_bytes(result) > max_bytes:
+        raise ValueError("Prediction result exceeds max_bytes.")
+    return result
+
+
+def prediction_records(frame: pd.DataFrame) -> list[tuple[Any, ...]]:
+    """Convert keyed output to Spark records in the validated column order."""
+    return [
+        tuple(output_scalar(value) for value in row)
+        for row in frame.itertuples(index=False, name=None)
+    ]
 
 
 def _validate_source_period(spec: SourceSpec) -> None:

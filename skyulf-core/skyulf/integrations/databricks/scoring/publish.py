@@ -5,13 +5,13 @@ from importlib.metadata import version
 from typing import Any
 
 from skyulf.integrations.databricks.shared._batch_manifest import batch_manifest
-from skyulf.integrations.databricks.shared._frames import output_scalar
 
 from ....inference.fitted_pipeline import FittedPipelineArtifact
 from ..data.admission import PublishAdmission, validate_admission
-from ..data.delta_io.delta import history, publish_replace_period, table_identity
+from ..data.delta_io.delta import table_identity
 from ..shared._contracts import PREDICTION_METADATA_COLUMNS, BatchResult, BatchSpec
-from .batch.frame_batch import SourceSpec, score_source
+from .batch.batch import join_prediction_period, publish_period, snapshot_commit_time
+from .batch.frame_batch import SourceSpec, prediction_records, score_source
 from .incremental.history import bind_period_history, prediction_history
 from .shared.prediction_output import align_prediction_output, stamp_identity
 from .workflow import PreparedWorkflow, WorkflowConfig
@@ -86,14 +86,7 @@ def run_frame_batch(
     if source_id == table_identity(spark, spec.output_table):
         raise ValueError("Source and prediction target must be different Delta tables.")
     functions = importlib.import_module("pyspark.sql.functions")
-    snapshot = (
-        history(spark, source.table)
-        .where(functions.col("version") == source.version)
-        .select(functions.unix_micros("timestamp").alias("committed_us"))
-        .first()
-    )
-    if snapshot is None or snapshot.committed_us > int(spec.as_of_utc.timestamp() * 1_000_000):
-        raise ValueError("Source snapshot was not available at as_of or its history expired.")
+    committed_us = snapshot_commit_time(spark, source.table, spec, functions)
     with prediction_history(prepared, history_state) as temporal_session:
         scored = score_source(spark, source, prepared)
     count = len(scored.predictions)
@@ -115,27 +108,19 @@ def run_frame_batch(
     source_period = source_frame.where(
         (period >= functions.lit(spec.period_start_utc))
         & (period < functions.lit(spec.period_end_utc))
-    ).select(*source.record_key_columns, source.period_column)
-    output = bridge.join(source_period, on=list(source.record_key_columns), how="inner")
+    )
+    output = join_prediction_period(
+        bridge, source_period, source.record_key_columns, source.period_column
+    )
     output = _complete_local_output(output, target, spec, functions, count)
-    manifest = batch_manifest(spec, source_id, source.table, snapshot.committed_us, count, count)
+    manifest = batch_manifest(spec, source_id, source.table, committed_us, count, count)
     manifest |= {
         key: scored.diagnostics[key]
         for key in ("predicted_count", "excluded_count")
         if key in scored.diagnostics
     }
     manifest = bind_period_history(manifest, temporal_session, history_state)
-    committed_version, recorded, replayed = publish_replace_period(
-        spark, output, spec, manifest=manifest, admission=admission
-    )
-    return BatchResult(
-        spec,
-        recorded["input_count"],
-        recorded["output_count"],
-        committed_version,
-        recorded,
-        replayed,
-    )
+    return publish_period(spark, output, spec, manifest, admission)
 
 
 def _validate_publication_source(
@@ -213,12 +198,7 @@ def _local_prediction_bridge(
     if scored.predictions.duplicated(subset=list(source.record_key_columns)).any():
         raise ValueError("Local prediction row keys must be unique.")
     bridge_schema = target.select(*bridge_names).schema
-    records = [
-        tuple(output_scalar(value) for value in row)
-        for row in scored.predictions.itertuples(index=False, name=None)
-    ]
-    bridge = spark.createDataFrame(records, schema=bridge_schema)
-    return bridge
+    return spark.createDataFrame(prediction_records(scored.predictions), schema=bridge_schema)
 
 
 def _complete_local_output(
