@@ -236,6 +236,38 @@ def read_notebook_config(
     from ...projects.yaml_config import read_workflow_config  # noqa: PLC0415
 
     config = read_workflow_config(files or values["config_path"])
+    if (
+        files
+        and files.shared
+        and files.training
+        and config.get("training_layout") == "multi_target"
+    ):
+        return _bind_branch_defaults(config, files.training, values)
+    return _bind_notebook_config(config, values)
+
+
+def _bind_branch_defaults(config: dict, training: dict, values: dict[str, str]) -> dict:
+    """Validate model-owned bindings before project code runs, keeping only shared fields."""
+    models = training["models"].values()
+    # Older projects can declare these required constants on every branch.
+    for key, value in (("config_version", 1), ("promotion_policy", "manual_approval")):
+        if key not in config and all(entry.get(key) == value for entry in models):
+            config[key] = value
+    missing = set(workflow_table_fields(config)) - config.keys()
+    if not missing:
+        return _bind_notebook_config(config, values)
+    tables = set()
+    for entry in models:
+        bindings = {key: entry[key] for key in missing & entry.keys()}
+        bound = _bind_notebook_config({**config, **bindings}, values)
+        tables.add(bound["training_table"])
+    if len(tables) != 1:
+        raise ValueError("Training branches must share the exact table, version and record keys.")
+    return {**{key: bound[key] for key in config}, "training_table": tables.pop()}
+
+
+def _bind_notebook_config(config: dict, values: dict[str, str]) -> dict:
+    """Enforce deployed bindings and contract versions for one workflow."""
     required = workflow_table_fields(config)
     if not isinstance(config, dict) or any(
         not isinstance(config.get(key), str) for key in required

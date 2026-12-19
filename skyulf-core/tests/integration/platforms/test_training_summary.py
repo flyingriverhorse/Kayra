@@ -182,6 +182,27 @@ def test_model_set_rows_keep_component_versions_and_set_link():
     assert "/a/version/2" in html and "/b/version/4" in html and "/set/version/8" in html
 
 
+def test_model_set_summary_respects_each_chart_opt_in():
+    """A disabled target must not look like a chart task still in progress."""
+    from skyulf.integrations.databricks.observability.reports.training_summary import (
+        render_training_summary,
+    )
+
+    request = {
+        "config": {"evaluation_charts": {"enabled": True}},
+        "branch_charts": {"a": None, "b": {"enabled": True}},
+    }
+    documents = {
+        "a": _documents(),
+        "b": _documents(),
+        "parent": {"lifecycle/request.json": request},
+    }
+    payload = {"components": {name: {"run_id": name} for name in ("a", "b")}}
+    html = render_training_summary(ArtifactClient(documents), "parent", payload)
+    assert html.count("open generate_charts") == 1
+    assert "open generate_charts" not in html.split("</tr>")[1]
+
+
 def test_missing_parent_chart_metadata_keeps_winner_training_details():
     """A failed optional chart read must not hide the winner's data and probe evidence."""
     from skyulf.integrations.databricks.observability.reports.training_summary import (

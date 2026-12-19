@@ -20,6 +20,7 @@ from ...model_sets.model_set_project import (
 )
 from ...projects._project_files import read_source, renamed_modeling_hook
 from ...projects.project import load_project_workflow
+from ...projects.workflow_config import validate_input_limits
 from ...projects.yaml_config import WorkflowFiles
 from ...projects.yaml_models import branch_base, training_branches
 from ...training.weights.weight_config import capture_branch_weights
@@ -111,7 +112,7 @@ def load_training_branch_configs(
     They never merge nested model settings from a different target. All feature
     packages are captured before the service validates and reads remote data.
     """
-    files = files or WorkflowFiles(values["config_path"])
+    files = files or WorkflowFiles(values["config_path"], shared=base_config is None)
     base = read_notebook_config(values, files=files) if base_config is None else base_config
     _training_only(base, allow_set_handoff=True)
     modeling = files.path.parent.parent / "src/modeling"
@@ -121,13 +122,29 @@ def load_training_branch_configs(
         if yaml is not None
         else _branch_entries(renamed_modeling_hook(modeling / "multi_model.py", "branches.py"))
     )
-    if yaml is not None:
+    if yaml is not None and not files.shared:
         base = branch_base(base, yaml)
     weights = capture_branch_weights(source, entries)
     return {
         name: _branch_config(base, entry, values, modeling, weights[name])
         for name, entry in entries.items()
     }
+
+
+def branch_parent_config(base: dict, configs: dict, *, set_enabled: bool) -> dict:
+    """Keep the parent independent of model recipes and preserve legacy set budgets."""
+    parent = dict(base)
+    # Older templates only declare these limits inside models. Preserve their fallback
+    # until the project explicitly declares a set-wide budget.
+    first = next(iter(configs.values()))
+    for key in ("max_rows", "max_input_mb"):
+        if key in first:
+            parent.setdefault(key, first[key])
+    if set_enabled:
+        validate_input_limits(parent)
+    # The branch service requires identical tracking and registry endpoints.
+    parent.update(project_endpoints(first))
+    return parent
 
 
 def render_branch_result(payload: dict[str, Any]) -> str:
@@ -152,7 +169,7 @@ def run_branch_training_notebook(
     values = dbutils.widgets.getAll()
     lifecycle_widget_context(values)
     # Legacy sequential notebooks have no child score task; require the new graph.
-    files = WorkflowFiles(values["config_path"])
+    files = WorkflowFiles(values["config_path"], shared=True)
     base = read_notebook_config(values, files=files)
     _training_only(base)
     action = values.get("lifecycle_action", "train")
@@ -176,12 +193,13 @@ def run_branch_training_notebook(
     if settings is not None:
         settings, source = capture_set_rules(values, settings)
     configs = load_training_branch_configs(values, base_config=base, files=files)
+    base = branch_parent_config(base, configs, set_enabled=settings is not None)
     champion_versions = None
     if settings is not None:
         from ...model_sets.model_set_release import pin_model_set_baseline  # noqa: PLC0415
 
         settings, champion_versions = pin_model_set_baseline(
-            settings, configs, project_endpoints(next(iter(configs.values())))
+            settings, configs, project_endpoints(base)
         )
     from ...training.branches import (  # noqa: PLC0415 - load training services after preflight
         prepare_training_branches,
@@ -189,7 +207,6 @@ def run_branch_training_notebook(
     )
 
     branches = prepare_training_branches(spark, configs, champion_versions=champion_versions)
-    base = next(iter(configs.values()))
     with tempfile.TemporaryDirectory(prefix="skyulf-branches-") as directory:
         outcome = train_branches(
             spark,

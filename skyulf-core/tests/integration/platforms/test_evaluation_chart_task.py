@@ -211,11 +211,15 @@ def test_chart_failure_does_not_rewrite_successful_training(staged, monkeypatch)
     assert str(client.get_model_version_by_alias(config["model_name"], "champion").version) == "1"
 
 
-def test_model_set_images_belong_to_each_independent_child(workflow_config, tracked, monkeypatch):
+@pytest.mark.parametrize("include_amount", [True, False])
+def test_model_set_images_belong_to_each_independent_child(
+    workflow_config, tracked, monkeypatch, include_amount
+):
     """Each model and the set overview need their own parameter-free Charts child."""
     from skyulf.integrations.databricks.jobs.training import branch_tasks
     from skyulf.integrations.databricks.lifecycle._lifecycle_state import LifecycleContext
     from skyulf.integrations.databricks.model_sets import model_set_stages
+    from skyulf.integrations.databricks.observability.charts import evaluation_chart_report
     from skyulf.integrations.databricks.training.fitting import candidate as candidate
 
     uri, client = tracked
@@ -223,6 +227,9 @@ def test_model_set_images_belong_to_each_independent_child(workflow_config, trac
     configs = {name: configs[name] for name in ("amount", "category")}
     for config in configs.values():
         config["evaluation_charts"] = {"enabled": True, "max_rows": 9}
+    configs["amount"]["evaluation_charts"]["enabled"] = include_amount
+    overview = Mock(wraps=evaluation_chart_report.model_set_charts)
+    monkeypatch.setattr(evaluation_chart_report, "model_set_charts", overview)
     monkeypatch.setattr(
         candidate,
         "read_live_snapshot",
@@ -251,15 +258,15 @@ def test_model_set_images_belong_to_each_independent_child(workflow_config, trac
     options["reference"] = evaluated.reference
     result = generate_evaluation_charts(**options)
     assert result.output["image_keys"] == ["model_set_overview"]
-    assert set(result.output["reports"]) == set(configs)
+    expected = set(configs) if include_amount else {"category"}
+    assert set(result.output["reports"]) == expected
+    assert set(overview.call_args.args[0]) == expected
     for report in result.output["reports"].values():
         assert report["sample_rows"] <= 9
         _assert_chart_run(client, report["run_id"], report["destination_run_id"])
     _assert_chart_run(client, result.output["run_id"], result.output["charts_run_id"])
-    assert {report["task"] for report in result.output["reports"].values()} == {
-        "regression",
-        "classification",
-    }
+    tasks = {"regression", "classification"} if include_amount else {"classification"}
+    assert {report["task"] for report in result.output["reports"].values()} == tasks
     assert result.output["status"] == "complete"
     summary = render_chart_report(result.output, workspace_host="https://workspace.example")
     experiment_id = client.get_run(prepared.reference["run_id"]).info.experiment_id

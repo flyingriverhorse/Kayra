@@ -254,6 +254,99 @@ def test_initialize_reads_each_yaml_once_per_run(tmp_path, workflow_config, monk
     assert entries.call_count == 2
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_initialize_freezes_only_shared_settings_on_parent(
+    tmp_path, workflow_config, monkeypatch, reverse
+):
+    """A model's source, serving opt-in and chart budget must stay with that model."""
+    from skyulf.integrations.databricks.jobs.training import branch_tasks, training_node_notebook
+    from skyulf.integrations.databricks.observability.charts.evaluation_chart_data import (
+        branch_chart_settings,
+    )
+
+    workflow_config.pop("model_name")
+    workflow_config.pop("training_table")
+    workflow_config.pop("config_version")
+    workflow_config.pop("promotion_policy")
+    values = _branch_project(tmp_path, workflow_config)
+    values["experiment_name"] = "test"
+    models = [
+        "  revenue:\n    model_name: '{catalog}.{metadata_schema}.revenue'\n"
+        "    config_version: 1\n    promotion_policy: manual_approval\n"
+        "    training_table: '{catalog}.{input_schema}.source'\n"
+        "    target_column: revenue\n    probe_pipeline_for_serving: true\n"
+        "    evaluation_charts: {enabled: true, max_rows: 12}\n",
+        "  cost:\n    model_name: '{catalog}.{metadata_schema}.cost'\n"
+        "    config_version: 1\n    promotion_policy: manual_approval\n"
+        "    training_table: workspace.test.source\n"
+        "    target_column: cost\n    evaluation_charts: {enabled: false}\n",
+    ]
+    (tmp_path / "config/training.yml").write_text(
+        "version: 1\ndefaults:\n  model: {type: linear_regression}\nmodels:\n"
+        + "".join(reversed(models) if reverse else models)
+    )
+    dbutils = Mock()
+    dbutils.widgets.getAll.return_value = values
+    plan = Mock(return_value={"branch_plan": {}})
+    parent = Mock()
+    monkeypatch.setattr(branch_tasks, "_training_request", plan)
+    monkeypatch.setattr(branch_tasks, "_create_parent", parent)
+    monkeypatch.setattr(branch_tasks, "prepare_reference_mutations", Mock())
+    monkeypatch.setattr(branch_tasks, "_start_training", Mock(return_value={}))
+    store = Mock()
+    store.complete.return_value.output = {"training_requested": True}
+    monkeypatch.setattr(branch_tasks, "PhaseStore", Mock(return_value=store))
+    monkeypatch.setattr(training_node_notebook, "_emit", Mock())
+    training_node_notebook.run_initialize_models_notebook(None, dbutils)
+
+    configs = plan.call_args.args[1]
+    request = parent.call_args.args[1]
+    assert configs["revenue"]["model_name"] == "workspace.test.revenue"
+    assert configs["cost"]["model_name"] == "workspace.test.cost"
+    assert configs["revenue"]["training_table"] == "workspace.test.source"
+    assert configs["revenue"]["admit_probed_custom_steps"] is True
+    assert "admit_probed_custom_steps" not in configs["cost"]
+    assert request["settings"]["admit_probed_custom_steps"] is False
+    assert request["config"]["training_table"] == "workspace.test.source"
+    assert request["config"]["promotion_policy"] == "manual_approval"
+    assert request["config"]["config_version"] == 1
+    assert "target_column" not in request["config"]
+    assert "model_name" not in request["config"]
+    assert request["config"]["evaluation_charts"]["enabled"]
+    assert branch_chart_settings(request, "revenue") == {"enabled": True, "max_rows": 12}
+    assert branch_chart_settings(request, "cost") == {"enabled": False}
+    legacy = {"config": {"evaluation_charts": {"enabled": True, "max_rows": 50}}}
+    assert branch_chart_settings(legacy, "cost") == legacy["config"]["evaluation_charts"]
+
+
+@pytest.mark.parametrize("key", ["max_rows", "max_input_mb"])
+def test_initialize_validates_shared_limits_even_with_model_overrides(
+    tmp_path, workflow_config, monkeypatch, key
+):
+    """A bad model-set budget must fail before registry access or any branch training."""
+    from skyulf.integrations.databricks.jobs.training import branch_tasks, training_node_notebook
+
+    workflow_config.pop("model_name")
+    workflow_config.pop(key)
+    values = _branch_project(tmp_path, workflow_config)
+    values["experiment_name"] = "test"
+    (tmp_path / "config/training.yml").write_text(
+        f"version: 1\ndefaults:\n  {key}: 0\n  model: {{type: linear_regression}}\nmodels:\n"
+        + "".join(
+            f"  {name}:\n    model_name: 'workspace.test.{name}'\n"
+            f"    target_column: {name}\n    {key}: 100\n"
+            for name in ("revenue", "cost")
+        )
+    )
+    dbutils = Mock()
+    dbutils.widgets.getAll.return_value = values
+    pin = Mock(side_effect=AssertionError("premature registry access"))
+    monkeypatch.setattr(branch_tasks, "pin_model_set_baseline", pin)
+    with pytest.raises(ValueError, match=f"{key} must be a positive integer"):
+        training_node_notebook.run_initialize_models_notebook(None, dbutils)
+    pin.assert_not_called()
+
+
 def test_initialize_checks_set_declaration_before_training(tmp_path, workflow_config):
     """A missing or ambiguous set must fail before loading a broken training declaration."""
     from skyulf.integrations.databricks.jobs.training import training_node_notebook as module

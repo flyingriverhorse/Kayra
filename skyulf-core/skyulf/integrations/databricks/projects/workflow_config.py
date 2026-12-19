@@ -220,6 +220,13 @@ def _validate_inference_settings(config: dict[str, Any]) -> None:
         raise ValueError("spark_udf_prediction_batch_rows must be 1..100000.")
 
 
+def validate_input_limits(config: dict[str, Any]) -> None:
+    """Check the input budget before reading either a model or a model-set source."""
+    if type(config.get("max_rows")) is not int or config["max_rows"] <= 0:
+        raise ValueError("max_rows must be a positive integer.")
+    input_budget_bytes(config.get("max_input_mb"))
+
+
 def _validate_workflow_sources(config: dict[str, Any]) -> None:
     """Validate source names, input limits and column roles before any reader opens."""
     for key in workflow_table_fields(config):
@@ -230,9 +237,7 @@ def _validate_workflow_sources(config: dict[str, Any]) -> None:
         config[key].casefold() for key in ("training_table", "score_source_table")
     }:
         raise ValueError("prediction_table must not overwrite a training/scoring source.")
-    if type(config.get("max_rows")) is not int or config["max_rows"] <= 0:
-        raise ValueError("max_rows must be a positive integer.")
-    input_budget_bytes(config.get("max_input_mb"))
+    validate_input_limits(config)
     _columns(config)
     for field in ("event_time_parsing", "result_time_parsing"):
         training_date_spec(config.get(field) if config.get(field) is not None else {})

@@ -16,6 +16,13 @@ _LIMITS = {"max_rows": (2, 10000), "max_features": (1, 50), "max_classes": (2, 5
 _MAX_BYTES = 16 * 1024 * 1024
 
 
+def branch_chart_settings(request: dict, name: str) -> dict | None:
+    """Use the frozen component budget, falling back only for pre-existing invocations."""
+    if "branch_charts" in request:
+        return request["branch_charts"][name]
+    return request.get("config", {}).get("evaluation_charts")
+
+
 def chart_settings(value: Any) -> dict[str, Any] | None:
     """Validate explicit opt-in and plotting budgets without importing visualization packages."""
     if value is None:

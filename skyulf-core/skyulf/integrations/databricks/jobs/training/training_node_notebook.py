@@ -27,7 +27,11 @@ from ..shared.job_runtime import (
     report_values,
     saved_notebook_request,
 )
-from .branch_notebook import load_training_branch_configs, render_branch_result
+from .branch_notebook import (
+    branch_parent_config,
+    load_training_branch_configs,
+    render_branch_result,
+)
 from .branch_tasks import (
     initialize_branch_training,
     run_branch_training,
@@ -78,7 +82,7 @@ def run_initialize_models_notebook(spark: Any, dbutils: Any, *, display_html: An
     operator_options(action, values)
     serving = active_serving_settings(values)  # fail before training or alias changes
     # Keep declaration errors ahead of workflow validation, even for operator actions.
-    files = WorkflowFiles(values["config_path"])
+    files = WorkflowFiles(values["config_path"], shared=action == "train")
     workflow = cache(partial(read_notebook_config, values, files=files))
     settings = load_project_model_set(values, base_config=workflow, files=files)
     require_serving_model(serving, None if settings is None else settings["model_name"])
@@ -86,16 +90,19 @@ def run_initialize_models_notebook(spark: Any, dbutils: Any, *, display_html: An
     if action == "train":
         configs = load_training_branch_configs(values, base_config=workflow(), files=files)
         validate_model_task_names(values, set(configs))
+        base = branch_parent_config(workflow(), configs, set_enabled=settings is not None)
         if settings is not None:
             settings, source = capture_set_rules(values, settings)
     else:
         if settings is None:
             raise ValueError("Enable a model set before running model-set operations.")
-        configs = {"operator": workflow()}
-    tracking_uri = next(iter(configs.values())).get("tracking_uri", "databricks")
+        base = workflow()
+        configs = {"operator": base}
+    tracking_uri = base.get("tracking_uri", "databricks")
     outcome = initialize_branch_training(
         spark,
         configs=configs,
+        shared_config=base,
         settings=settings,
         composition_source=source,
         context=context,

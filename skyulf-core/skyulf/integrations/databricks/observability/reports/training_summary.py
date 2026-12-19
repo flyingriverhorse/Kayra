@@ -6,6 +6,7 @@ from itertools import islice
 from typing import Any
 from urllib.parse import quote, urlsplit
 
+from ..charts.evaluation_chart_data import branch_chart_settings
 from .training_node_output import training_report_document
 
 _UNAVAILABLE = "Unavailable; inspect the fitting run artifacts"
@@ -201,7 +202,7 @@ def _chart_cell(client: Any, identity: dict, run: Any, origin: str, request: dic
         )
     if "charts_source" in identity and source is None:
         return "Winner only; see the selected model"
-    if request is not None and not (request.get("config", {}).get("evaluation_charts") or {}).get(
+    if request is not None and not (branch_chart_settings(request, identity["name"]) or {}).get(
         "enabled"
     ):
         return "Off"

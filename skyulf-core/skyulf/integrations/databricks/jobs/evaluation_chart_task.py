@@ -4,7 +4,7 @@ import json
 from typing import Any
 
 from ..lifecycle._lifecycle_state import LifecycleContext, LifecyclePhaseResult, PhaseStore
-from ..observability.charts.evaluation_chart_data import chart_settings
+from ..observability.charts.evaluation_chart_data import branch_chart_settings, chart_settings
 from ..observability.charts.evaluation_chart_runs import chart_run
 from .shared.job_runtime import lifecycle_widget_context, saved_notebook_request
 
@@ -60,10 +60,14 @@ def _generate_in_run(store: PhaseStore, tracking_uri: str, destination: str) -> 
     if "branch_plan" in store.request:
         components = store.receipt("register_model_set")["output"]["components"]
         reports = {}
+        plotted = {}
         for name, identity in components.items():
             verified = store.receipt(f"branch_{name}")["output"]
             if {key: value for key, value in verified.items() if key != "name"} != identity:
                 raise ValueError("Chart component differs from its completed training receipt.")
+            if chart_settings(branch_chart_settings(store.request, name)) is None:
+                continue
+            plotted[name] = identity
             with chart_run(store.client, identity["run_id"]) as component_destination:
                 reports[name] = report_model(
                     store.client,
@@ -75,7 +79,7 @@ def _generate_in_run(store: PhaseStore, tracking_uri: str, destination: str) -> 
         keys = publish_figures(
             store.client,
             destination,
-            model_set_charts(components),
+            model_set_charts(plotted),
             prefix="model_set",
             caption="Each component has its own target, units and heldout population.",
         )

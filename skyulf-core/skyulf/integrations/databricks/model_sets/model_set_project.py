@@ -75,7 +75,7 @@ def load_project_model_set(
     files: WorkflowFiles | None = None,
 ) -> dict[str, Any] | None:
     """Resolve optional set destinations without loading training or composition source."""
-    files = files or WorkflowFiles(values["config_path"])
+    files = files or WorkflowFiles(values["config_path"], shared=True)
     path, declared = _project_set_declaration(files)
     if path is None:
         return None

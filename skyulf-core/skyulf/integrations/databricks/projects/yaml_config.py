@@ -401,15 +401,16 @@ def _base_config(path: Path) -> dict[str, Any]:
     return config
 
 
-def _yaml_workflow(config: dict[str, Any], training: dict[str, Any]) -> dict[str, Any]:
-    """Resolve shared YAML fields and supply a representative view for branch lifecycle tasks."""
-    from .yaml_models import model_pipeline  # noqa: PLC0415
-
+def _yaml_workflow(
+    config: dict[str, Any], training: dict[str, Any], *, shared: bool
+) -> dict[str, Any]:
+    """Keep multi-target models separate from their shared defaults."""
     _check_model_owners(config, training)
     defaults = training["defaults"]
-    first = next(iter(training["models"].values()))
     layout = defaults.get("training_layout", config.get("training_layout", "single_model"))
-    settings = {**defaults, **first} if layout == "single_model" else defaults
+    settings = defaults
+    if layout == "single_model":
+        settings = {**defaults, **next(iter(training["models"].values()))}
     config.update(
         {key: deepcopy(value) for key, value in settings.items() if key not in MODEL_FIELDS}
     )
@@ -417,21 +418,30 @@ def _yaml_workflow(config: dict[str, Any], training: dict[str, Any]) -> dict[str
     if "pipeline" in config and training["pipeline"]:
         raise ValueError("Pipeline settings defined in both workflow.json and training.yml.")
     config.setdefault("pipeline", pipeline)
-    if config.get("training_layout") == "multi_target":
-        # Lifecycle checks need the first model's bindings, with shared settings taking priority.
-        for key, value in first.items():
-            if key not in MODEL_FIELDS:
-                config.setdefault(key, deepcopy(value))
-        config["pipeline"] = {**config["pipeline"], **model_pipeline({**defaults, **first})}
+    if not shared and config.get("training_layout") == "multi_target":
+        _representative_model(config, training)
     return config
+
+
+def _representative_model(config: dict[str, Any], training: dict[str, Any]) -> None:
+    """Preserve the complete workflow expected by preview and saved-model validators."""
+    from .yaml_models import model_pipeline  # noqa: PLC0415
+
+    first = next(iter(training["models"].values()))
+    for key, value in first.items():
+        if key not in MODEL_FIELDS:
+            config.setdefault(key, deepcopy(value))
+    pipeline = model_pipeline({**training["defaults"], **first})
+    config["pipeline"] = {**config["pipeline"], **pipeline}
 
 
 class WorkflowFiles:
     """Keep declarations local to one invocation, in the caller's validation order."""
 
-    def __init__(self, path: str | Path):
+    def __init__(self, path: str | Path, *, shared: bool = False):
         """Locate the workflow without reading disabled or invalid branches early."""
         self.path = Path(path)
+        self.shared = shared
 
     @cached_property
     def training(self) -> dict[str, Any] | None:
@@ -450,7 +460,7 @@ def read_workflow_config(path: str | Path | WorkflowFiles) -> dict[str, Any]:
     config = _base_config(files.path)
     training = files.training
     if training is not None:
-        config = _yaml_workflow(config, training)
+        config = _yaml_workflow(config, training, shared=files.shared)
     inference = files.inference
     if inference is not None:
         settings = {
