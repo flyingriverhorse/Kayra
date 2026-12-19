@@ -185,9 +185,16 @@ def test_local_artifact_preserves_class_probabilities_and_tuned_threshold(
     save_pipeline(pipeline, path, use_tuned_thresholds=tuned)
     loaded = load_pipeline(path)
     engineer = loaded.pipeline.feature_engineer
-    with patch.object(engineer, "transform", wraps=engineer.transform) as transform:
+    assert loaded.pipeline.model_estimator is not None
+    model = loaded.pipeline.model_estimator.model
+    assert model is not None
+    with (
+        patch.object(engineer, "transform", wraps=engineer.transform) as transform,
+        patch.object(model, "predict_proba", wraps=model.predict_proba) as probabilities,
+    ):
         actual = predict_pipeline(query, loaded)
         transform.assert_called_once()
+        probabilities.assert_called_once()
 
     assert loaded.manifest.classes == ("no", "yes")
     assert loaded.manifest.use_tuned_thresholds is tuned
@@ -195,6 +202,43 @@ def test_local_artifact_preserves_class_probabilities_and_tuned_threshold(
     np.testing.assert_array_equal(actual["prediction"].to_numpy(), expected)
     np.testing.assert_allclose(actual.filter(like="probability_"), expected_probabilities)
     np.testing.assert_allclose(actual[["probability_0", "probability_1"]].sum(axis=1), 1.0)
+
+
+def test_exclusions_share_threshold_probabilities_for_eligible_rows(tmp_path):
+    """Excluded rows must stay null while one probability pass drives both eligible outputs."""
+    from skyulf.inference import load_pipeline, predict_pipeline, save_pipeline
+
+    data = pd.DataFrame({"x": np.arange(20.0), "label": ["no"] * 10 + ["yes"] * 10})
+    pipeline = SkyulfPipeline(
+        {
+            "preprocessing": [
+                {
+                    "name": "bounds",
+                    "transformer": "ManualBounds",
+                    "params": {"bounds": {"x": {"lower": 0.0}}},
+                }
+            ],
+            "modeling": {"type": "logistic_regression"},
+        }
+    )
+    pipeline.fit(SplitDataset(train=data, test=data.head(0)), target_column="label")
+    pipeline.optimize_thresholds(data[["x"]], data.label, accuracy_score, grid_points=5)
+    save_pipeline(pipeline, tmp_path / "model", use_tuned_thresholds=True)
+    artifact = load_pipeline(tmp_path / "model")
+    assert artifact.pipeline.model_estimator is not None
+    model = artifact.pipeline.model_estimator.model
+    assert model is not None
+    query = pd.DataFrame({"x": [18.0, -1.0, 1.0]}, index=[3, 5, 3])
+    with patch.object(model, "predict_proba", wraps=model.predict_proba) as probabilities:
+        output = predict_pipeline(query, artifact)
+        probabilities.assert_called_once()
+    assert output.index.tolist() == [3, 5, 3]
+    assert output.iloc[1][["prediction", "probability_0", "probability_1"]].isna().all()
+    assert output.iloc[[0, 2]]["prediction"].tolist() == ["yes", "no"]
+    np.testing.assert_allclose(
+        output.filter(like="probability_").iloc[[0, 2]].to_numpy(dtype=float),
+        model.predict_proba([[18.0], [1.0]]),
+    )
 
 
 def test_local_artifact_rejects_tampered_payload(tmp_path) -> None:

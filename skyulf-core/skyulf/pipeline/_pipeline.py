@@ -787,7 +787,10 @@ class SkyulfPipeline:
                 or if a built-in temporal step reorders them.
         """
         transformed = self._transform_for_prediction(data)
-        return self._predict_transformed(transformed, use_tuned_thresholds=use_tuned_thresholds)
+        predictions, _ = self._predict_outputs(
+            transformed, use_tuned_thresholds=use_tuned_thresholds
+        )
+        return predictions
 
     def _transform_for_prediction(self, data: pd.DataFrame | pl.DataFrame | SkyulfDataFrame) -> Any:
         """Validate raw inputs and prepare one feature frame for all prediction outputs."""
@@ -807,10 +810,14 @@ class SkyulfPipeline:
             validate_schema(self._inference_schemas[0], input_schema, check_order=True)
         return self.feature_engineer.transform(data, preserve_rows=True)
 
-    def _predict_transformed(
-        self, transformed_data: Any, *, use_tuned_thresholds: bool = False
-    ) -> Any:
-        """Predict already transformed eligible rows using the saved decision policy."""
+    def _predict_outputs(
+        self,
+        transformed_data: Any,
+        *,
+        use_tuned_thresholds: bool,
+        export_probabilities: bool = False,
+    ) -> tuple[Any, Any | None]:
+        """Return labels and any probabilities already computed for the decision."""
         if self.model_estimator is None:
             raise ValueError("Pipeline not fitted or no model configured.")
         if self._inference_schemas is not None:
@@ -818,20 +825,26 @@ class SkyulfPipeline:
                 self._inference_schemas[1], transformed_data, check_order=True, where="model input"
             )
 
-        if not use_tuned_thresholds:
+        thresholds = None
+        if use_tuned_thresholds:
+            thresholds = self._tuned_thresholds
+            if thresholds is None:
+                raise ValueError(
+                    "use_tuned_thresholds=True but no decision thresholds are available "
+                    "for the current fit. Call optimize_thresholds() first."
+                )
+        elif export_probabilities and isinstance(self.model_estimator.applier, TuningApplier):
+            # Only a standard tuner with an unmodified export can share this decision.
+            _, thresholds = self.model_estimator._probability_reuse()
+
+        if thresholds is None:
             predictions = self.model_estimator.applier.predict(
                 cast(Any, transformed_data), self.model_estimator.model
             )
             validate_prediction_rows(
                 len(transformed_data), prediction_row_count(predictions), stage="Model prediction"
             )
-            return self._original_predictions(predictions)
-
-        if self._tuned_thresholds is None:
-            raise ValueError(
-                "use_tuned_thresholds=True but no decision thresholds are available "
-                "for the current fit. Call optimize_thresholds() first."
-            )
+            return self._original_predictions(predictions), None
 
         proba_df = self._predict_proba_transformed(transformed_data)
         validate_prediction_rows(
@@ -842,11 +855,11 @@ class SkyulfPipeline:
         y_proba = np.asarray(proba_df)[:, : len(classes)]
         predictions = apply_thresholds(
             y_proba,
-            self._tuned_thresholds,
+            thresholds,
             classes=classes,
-            positive_class=self._decision_positive_class(),
+            positive_class=self._decision_positive_class() if use_tuned_thresholds else None,
         )
-        return self._original_predictions(predictions)
+        return self._original_predictions(predictions), proba_df
 
     def _original_predictions(self, predictions: Any) -> Any:
         """Decode target classes once while retaining the prediction container and index."""

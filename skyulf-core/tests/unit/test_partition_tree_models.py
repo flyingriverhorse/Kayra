@@ -151,6 +151,23 @@ def test_tree_links_rejected_before_partition_scoring(tmp_path, change, error):
         require_partition_safe_pipeline(artifact)
 
 
+def test_tuner_threshold_uses_the_exported_probability_pass(tmp_path, monkeypatch):
+    """A tuner's own decision policy also needs only one matrix per scoring batch."""
+    from unittest.mock import Mock
+
+    artifact = fitted_tree(tmp_path, "random_forest_classifier", tuned=True)
+    query = pd.DataFrame({"x": [-3.0, -0.5, 0.0, 1.0, 3.0]}, index=[3, 5, 9, 6, 3])
+    expected = artifact.pipeline.predict(query)
+    assert artifact.pipeline.model_estimator is not None
+    model = artifact.pipeline.model_estimator._unwrap_tuned_model()
+    probabilities = Mock(wraps=model.predict_proba)
+    monkeypatch.setattr(model, "predict_proba", probabilities)
+    actual = predict_pipeline(query, artifact)
+    probabilities.assert_called_once()
+    np.testing.assert_array_equal(actual.prediction, expected)
+    assert actual.index.tolist() == query.index.tolist()
+
+
 def test_changed_tree_values_change_worker_evidence(tmp_path):
     """Structurally valid learned changes must invalidate a previously issued certificate."""
     artifact = fitted_tree(tmp_path, "decision_tree_regressor")

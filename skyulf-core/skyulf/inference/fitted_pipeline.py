@@ -405,34 +405,37 @@ def predict_pipeline(
     if not len(native):
         return _empty_prediction(frame, artifact.manifest)
     transformed = artifact.pipeline._transform_for_prediction(native)
-    prediction = np.asarray(
-        artifact.pipeline._predict_transformed(
-            transformed, use_tuned_thresholds=artifact.manifest.use_tuned_thresholds
-        )
-    )
-    if prediction.shape != (len(frame),):
-        raise ValueError("Local pipeline prediction shape disagrees with input rows.")
+    prediction, probabilities = _score_features(artifact, transformed, len(frame))
     index = frame.index if isinstance(frame, pd.DataFrame) else pd.RangeIndex(len(frame))
     result = pd.DataFrame({"prediction": pd.Series(prediction, index=index)})
-    _add_probabilities(result, transformed, artifact)
+    if probabilities is not None:
+        for position in range(probabilities.shape[1]):
+            result[f"probability_{position}"] = probabilities[:, position]
     return result
 
 
-def _add_probabilities(
-    result: pd.DataFrame,
-    transformed: Any,
-    artifact: FittedPipelineArtifact,
-) -> None:
-    """Append recorded classifier probabilities while preserving the ordinary prediction path."""
-    if (
-        artifact.manifest.task == "classification"
-        and artifact.manifest.classification_probabilities
-    ):
-        probabilities = np.asarray(artifact.pipeline._predict_proba_transformed(transformed))
-        if probabilities.shape != (len(result), len(artifact.manifest.classes)):
-            raise ValueError("Local pipeline probability shape disagrees with recorded classes.")
-        for position in range(len(artifact.manifest.classes)):
-            result[f"probability_{position}"] = probabilities[:, position]
+def _score_features(
+    artifact: FittedPipelineArtifact, transformed: Any, rows: int
+) -> tuple[np.ndarray, np.ndarray | None]:
+    """Score only eligible rows and reuse the matrix behind threshold decisions."""
+    pipeline, manifest = artifact.pipeline, artifact.manifest
+    export = manifest.task == "classification" and manifest.classification_probabilities
+    labels, probabilities = pipeline._predict_outputs(
+        transformed,
+        use_tuned_thresholds=manifest.use_tuned_thresholds,
+        export_probabilities=export,
+    )
+    prediction = np.asarray(labels)
+    if prediction.shape != (rows,):
+        raise ValueError("Local pipeline prediction shape disagrees with input rows.")
+    if not export:
+        return prediction, None
+    if probabilities is None:
+        probabilities = pipeline._predict_proba_transformed(transformed)
+    values = np.asarray(probabilities)
+    if values.shape != (rows, len(manifest.classes)):
+        raise ValueError("Local pipeline probability shape disagrees with recorded classes.")
+    return prediction, values
 
 
 def has_exclusion_steps(artifact: FittedPipelineArtifact) -> bool:
@@ -456,17 +459,9 @@ def _predict_with_exclusions(
         dtype = label if column == "prediction" else "float64"
         result[column] = _typed_column(pd.Series(pd.NA, index=result.index), dtype)
     if len(positions):
-        result.loc[positions, "prediction"] = np.asarray(
-            pipeline._predict_transformed(
-                transformed, use_tuned_thresholds=manifest.use_tuned_thresholds
-            )
-        )
-        if manifest.task == "classification" and manifest.classification_probabilities:
-            probabilities = np.asarray(pipeline._predict_proba_transformed(transformed))
-            if probabilities.shape != (len(positions), len(manifest.classes)):
-                raise ValueError(
-                    "Local pipeline probability shape disagrees with recorded classes."
-                )
+        prediction, probabilities = _score_features(artifact, transformed, len(positions))
+        result.loc[positions, "prediction"] = prediction
+        if probabilities is not None:
             result.loc[positions, list(empty.columns[1:])] = probabilities
     result["scoring_status"] = pd.Series(
         np.where(reasons.isna(), "predicted", "excluded"), index=result.index, dtype="string"
