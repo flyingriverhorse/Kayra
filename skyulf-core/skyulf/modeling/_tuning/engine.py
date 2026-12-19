@@ -6,9 +6,7 @@ modules: ``params`` (search-space cleaning + estimator instantiation),
 ``splitters`` (CV splitter construction), ``metrics`` (metric validation +
 scorer resolution), ``grid_random`` (the grid/random fold loop), ``refit``
 (best-model refit + decision-threshold tuning), and ``strategies/``
-(halving, optuna, and the shared searcher runner). The underscored methods
-kept on ``TuningCalculator`` are one-line delegates preserved for the
-existing test surface.
+(halving, optuna, and the shared searcher runner).
 """
 
 from __future__ import annotations
@@ -51,9 +49,9 @@ from .cv_policy import (
     validate_holdout_metadata,
 )
 from .fold_pipeline import FoldAwareModelStep
-from .grid_random import fit_and_score_candidate_fold, run_grid_or_random_search
+from .grid_random import run_grid_or_random_search
 from .history_policy import has_temporal_history, uses_history_policy
-from .metrics import is_multiclass_target, resolve_metric, resolve_scorer
+from .metrics import resolve_metric, resolve_scorer
 from .nested import run_nested_search
 from .nested_threshold import remap_nested_thresholds
 from .params import (
@@ -62,7 +60,7 @@ from .params import (
     normalize_logistic_search_config,
     seed_params,
 )
-from .refit import refit_best_model, resolve_threshold_metric, tune_decision_thresholds
+from .refit import refit_best_model, tune_decision_thresholds
 from .reporter import ConsoleTrialReporter
 from .schemas import TuningConfig, TuningResult
 from .strategies import halving as _halving
@@ -353,15 +351,6 @@ class TuningCalculator(BaseModelCalculator):
         """
         return self.model_calculator.problem_type
 
-    # ------------------------------------------------------------------
-    # Thin delegates to the split leaf modules (F-18). Kept so the pinned
-    # internal surface — direct calls and monkeypatches in the test suite —
-    # keeps resolving on ``TuningCalculator``.
-    # ------------------------------------------------------------------
-
-    def _clean_search_space(self, search_space: dict[str, Any]) -> dict[str, Any]:
-        return clean_search_space(search_space)
-
     def pruning_support_reason(self, config: TuningConfig) -> str | None:
         """Inspect compatibility with the legacy direct incremental Optuna loop.
 
@@ -420,139 +409,6 @@ class TuningCalculator(BaseModelCalculator):
             preprocessing=preprocessing,
         )
         return {"supported": plan.mode != "none", "mode": plan.mode, "reason": plan.reason}
-
-    @staticmethod
-    def _instantiate_model(model_class: Any, params: dict[str, Any]) -> Any:
-        return instantiate_model(model_class, params)
-
-    def _resolve_scorer(self, metric: str, y: Any) -> Any:
-        return resolve_scorer(metric, y, getattr(self.model_calculator, "problem_type", None))
-
-    @staticmethod
-    def _is_multiclass_target(y: Any) -> bool:
-        return is_multiclass_target(y)
-
-    def _refit_best_model(
-        self,
-        tuning_result: TuningResult,
-        tuning_config: TuningConfig,
-        X_np: Any,
-        y_np: Any,
-        log_callback: Callable[[str], None] | None,
-        iteration_callback: Callable[..., None] | None = None,
-        sample_weight: Any = None,
-    ) -> Any:
-        return refit_best_model(
-            self.model_calculator,
-            tuning_result,
-            tuning_config,
-            X_np,
-            y_np,
-            log_callback,
-            iteration_callback,
-            **weight_kwargs(sample_weight),
-        )
-
-    def _resolve_threshold_metric(
-        self,
-        metric_name: str,
-        log_callback: Callable[[str], None] | None,
-        pos_label: Any = None,
-    ) -> tuple[Callable[[Any, Any], float], str]:
-        return resolve_threshold_metric(metric_name, log_callback, pos_label)
-
-    def _tune_decision_thresholds(
-        self,
-        model: Any,
-        tuning_result: TuningResult,
-        tuning_config: TuningConfig,
-        validation_data: tuple[Any, Any] | None,
-        log_callback: Callable[[str], None] | None,
-    ) -> None:
-        tune_decision_thresholds(
-            self.model_calculator,
-            model,
-            tuning_result,
-            tuning_config,
-            validation_data,
-            log_callback,
-        )
-
-    def _fit_and_score_candidate_fold(
-        self,
-        candidate_idx: int,
-        fold_idx: int,
-        params: dict[str, Any],
-        model_class: Any,
-        cv: Any,
-        X_any: Any,
-        y_any: Any,
-        X_arr: Any,
-        y_arr: Any,
-        train_idx: Any,
-        val_idx: Any,
-        metric: str,
-        log_callback: Callable[[str], None] | None,
-        preprocessing: FoldPreprocessor | None = None,
-        fold_errors: list[str] | None = None,
-        seed_params_overlay: dict[str, Any] | None = None,
-        sample_weight: Any = None,
-    ) -> float:
-        return fit_and_score_candidate_fold(
-            candidate_idx,
-            fold_idx,
-            params,
-            model_class,
-            cv,
-            X_any,
-            y_any,
-            X_arr,
-            y_arr,
-            train_idx,
-            val_idx,
-            metric,
-            log_callback,
-            preprocessing,
-            fold_errors,
-            seed_params_overlay,
-            model_calculator=self.model_calculator,
-            **weight_kwargs(sample_weight),
-        )
-
-    def _run_grid_or_random_search(
-        self,
-        X_for_search: Any,
-        y_for_search: Any,
-        config: TuningConfig,
-        model_class: Any,
-        cv: Any,
-        metric: str,
-        progress_callback: Callable[[int, int, float | None, dict | None], None] | None,
-        log_callback: Callable[[str], None] | None,
-        preprocessing: FoldPreprocessor | None = None,
-        sample_weight: Any = None,
-    ) -> TuningResult:
-        return run_grid_or_random_search(
-            X_for_search,
-            y_for_search,
-            config,
-            model_class,
-            cv,
-            metric,
-            progress_callback,
-            log_callback,
-            preprocessing,
-            model_calculator=self.model_calculator,
-            **weight_kwargs(sample_weight),
-        )
-
-    @staticmethod
-    def _collect_trials(searcher: Any, config: TuningConfig) -> list[dict[str, Any]]:
-        return _runner.collect_trials(searcher, config)
-
-    @staticmethod
-    def _strip_model_prefix(params: Any) -> Any:
-        return _runner.strip_model_prefix(params)
 
     # ------------------------------------------------------------------
     # Config + input validation (kept on the orchestrator).

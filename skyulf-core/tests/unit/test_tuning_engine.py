@@ -24,7 +24,9 @@ from skyulf.modeling._tuning.metrics import (
     CUSTOM_SCORER_BUILDERS,
     METRIC_ALIAS_MAP,
     resolve_metric,
+    resolve_scorer,
 )
+from skyulf.modeling._tuning.params import clean_search_space, instantiate_model
 from skyulf.modeling._tuning.schemas import TuningConfig
 from skyulf.modeling._tuning.strategies import halving as halving_mod
 from skyulf.modeling._tuning.strategies import runner as runner_mod
@@ -102,56 +104,51 @@ def test_tuning_calculator_problem_type_regression():
 
 
 # ---------------------------------------------------------------------------
-# _clean_search_space
+# clean_search_space
 # ---------------------------------------------------------------------------
 
 
 def test_clean_search_space_converts_none_string():
     """'none' strings in search space lists should be converted to Python None."""
-    tuner = _tuner_clf()
     space = {"penalty": ["l1", "none", "l2"]}
-    cleaned = tuner._clean_search_space(space)
+    cleaned = clean_search_space(space)
     assert cleaned["penalty"] == ["l1", None, "l2"]
 
 
 def test_clean_search_space_nested_dict():
     """Nested dicts inside search space should be recursively cleaned."""
-    tuner = _tuner_clf()
     space = {"sub": {"penalty": "none", "C": 1.0}}
-    cleaned = tuner._clean_search_space(space)
+    cleaned = clean_search_space(space)
     assert cleaned["sub"]["penalty"] is None
     assert cleaned["sub"]["C"] == 1.0
 
 
 def test_clean_search_space_passthrough():
     """Values that are not 'none' or nested dicts should remain unchanged."""
-    tuner = _tuner_clf()
     space = {"C": [0.1, 1.0, 10.0]}
-    assert tuner._clean_search_space(space) == space
+    assert clean_search_space(space) == space
 
 
 # ---------------------------------------------------------------------------
-# _instantiate_model
+# instantiate_model
 # ---------------------------------------------------------------------------
 
 
 def test_instantiate_model_basic():
-    """_instantiate_model should create a model with the supplied params."""
+    """instantiate_model should create a model with the supplied params."""
     from sklearn.linear_model import LogisticRegression
 
-    model = TuningCalculator._instantiate_model(LogisticRegression, {"C": 5.0})
+    model = instantiate_model(LogisticRegression, {"C": 5.0})
     assert hasattr(model, "fit")
     assert model.C == 5.0
 
 
 def test_instantiate_model_filters_invalid_params():
-    """_instantiate_model should silently ignore params not in the constructor."""
+    """instantiate_model should silently ignore params not in the constructor."""
     from sklearn.linear_model import LogisticRegression
 
     # 'nonexistent_param' is not a LogisticRegression constructor arg
-    model = TuningCalculator._instantiate_model(
-        LogisticRegression, {"C": 2.0, "nonexistent_param": 99}
-    )
+    model = instantiate_model(LogisticRegression, {"C": 2.0, "nonexistent_param": 99})
     assert model.C == 2.0
 
 
@@ -1879,26 +1876,24 @@ def _clf_xy_str_split(n: int = 200, seed: int = 42):
 
 def test_resolve_scorer_pins_pos_label_for_string_binary_target():
     """f1/precision/recall scorers default to pos_label=1, which raises for
-    string labels; _resolve_scorer must pin pos_label to the positive class.
+    string labels; resolve_scorer must pin pos_label to the positive class.
     """
-    tuner = _tuner_clf()
     y_str = pd.Series(["no"] * 20 + ["yes"] * 20)
     for metric in ("f1", "precision", "recall"):
-        scorer = tuner._resolve_scorer(metric, y_str)
+        scorer = resolve_scorer(metric, y_str, "classification")
         assert scorer._kwargs.get("pos_label") == "yes"
 
 
 def test_resolve_scorer_keeps_stock_scorer_for_numeric_binary_target():
     """{0, 1} targets keep the stock scorer (pos_label=1 is already valid)."""
-    tuner = _tuner_clf()
     y01 = pd.Series([0] * 20 + [1] * 20)
-    stock = tuner._resolve_scorer("f1", y01)
+    stock = resolve_scorer("f1", y01, "classification")
     assert "pos_label" not in stock._kwargs
     # Non-pos_label metrics and multiclass targets are never rewritten.
     y_str = pd.Series(["no"] * 20 + ["yes"] * 20)
-    assert "pos_label" not in tuner._resolve_scorer("accuracy", y_str)._kwargs
+    assert "pos_label" not in resolve_scorer("accuracy", y_str, "classification")._kwargs
     y_multi = pd.Series(["a"] * 10 + ["b"] * 10 + ["c"] * 10)
-    assert "pos_label" not in tuner._resolve_scorer("f1", y_multi)._kwargs
+    assert "pos_label" not in resolve_scorer("f1", y_multi, "classification")._kwargs
 
 
 # ---------------------------------------------------------------------------
@@ -1953,7 +1948,7 @@ def test_pr_auc_family_and_g_score_resolve_to_a_working_scorer(metric, y):
     X = pd.DataFrame({"x": np.arange(len(y), dtype=float) % 7})
     model = LogisticRegression(max_iter=300).fit(X, y)
 
-    score = _tuner_clf()._resolve_scorer(resolved, y)(model, X, y)
+    score = resolve_scorer(resolved, y, "classification")(model, X, y)
 
     assert np.isfinite(score)
 

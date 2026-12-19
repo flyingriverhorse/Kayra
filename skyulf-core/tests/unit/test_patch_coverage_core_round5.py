@@ -18,7 +18,8 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import KFold
 
 from skyulf.modeling._explainability.shap_explanation import _predicted_class_index
-from skyulf.modeling._tuning.engine import TuningCalculator
+from skyulf.modeling._tuning import grid_random as grid_random_mod
+from skyulf.modeling._tuning.refit import resolve_threshold_metric, tune_decision_thresholds
 from skyulf.modeling._tuning.schemas import TuningConfig, TuningResult
 from skyulf.profiling._analyzer.recommendations import RecommendationsMixin
 from skyulf.profiling.drift import DriftCalculator
@@ -32,20 +33,17 @@ def _raiser(exc: Exception):
     return fn
 
 
-def _tuner(problem_type: str = "classification") -> TuningCalculator:
-    return TuningCalculator(cast("Any", SimpleNamespace(problem_type=problem_type)))
-
-
 class TestTuningEngineCallbackAndErrorBranches:
     def test_threshold_metric_fallback_without_log_callback(self):
-        callable_, name = _tuner()._resolve_threshold_metric("roc_auc", None)
+        callable_, name = resolve_threshold_metric("roc_auc", None)
         assert name == "balanced_accuracy"
         assert callable_(np.array([0, 1]), np.array([0, 1])) == pytest.approx(1.0)
 
     def test_threshold_search_failure_without_log_callback(self):
         result = TuningResult(best_params={}, best_score=0.0, n_trials=1, trials=[])
         # One-element tuple: the (X, y) unpack inside the try raises.
-        _tuner()._tune_decision_thresholds(
+        tune_decision_thresholds(
+            cast("Any", SimpleNamespace(problem_type="classification")),
             SimpleNamespace(predict_proba=MagicMock(), classes_=[0, 1]),
             result,
             TuningConfig(),
@@ -55,12 +53,11 @@ class TestTuningEngineCallbackAndErrorBranches:
         assert result.decision_thresholds is None
 
     def test_fold_failure_without_fold_errors_list(self):
-        tuner = _tuner()
         df = pd.DataFrame({"f": [1.0, 2.0, 3.0, 4.0]})
         y = pd.Series([0, 1, 0, 1])
         # SimpleNamespace has no default_params -> the dict expansion inside
         # the try raises, exercising the except with fold_errors=None.
-        score = tuner._fit_and_score_candidate_fold(
+        score = grid_random_mod.fit_and_score_candidate_fold(
             0,
             0,
             {},
@@ -75,14 +72,13 @@ class TestTuningEngineCallbackAndErrorBranches:
             "accuracy",
             None,
             fold_errors=None,
+            model_calculator=cast("Any", SimpleNamespace(problem_type="classification")),
         )
         assert score == -float("inf")
 
     def test_all_trials_failed_with_empty_fold_errors(self, monkeypatch):
-        from skyulf.modeling._tuning import grid_random as grid_random_mod
         from skyulf.modeling.classification import LogisticRegressionCalculator
 
-        tuner = TuningCalculator(LogisticRegressionCalculator())
         # Zero candidates -> best_params stays None without a single fold
         # error being collected, exercising the detail-less failure message.
         monkeypatch.setattr(grid_random_mod, "generate_search_candidates", lambda config: [])
@@ -90,8 +86,16 @@ class TestTuningEngineCallbackAndErrorBranches:
         y = pd.Series([0, 1, 0, 1])
         config = TuningConfig(strategy="grid", search_space={"max_iter": [2]}, cv_folds=2)
         with pytest.raises(ValueError) as excinfo:
-            tuner._run_grid_or_random_search(
-                X, y, config, LogisticRegression, KFold(n_splits=2), "accuracy", None, None
+            grid_random_mod.run_grid_or_random_search(
+                X,
+                y,
+                config,
+                LogisticRegression,
+                KFold(n_splits=2),
+                "accuracy",
+                None,
+                None,
+                model_calculator=LogisticRegressionCalculator(),
             )
         assert "All trials failed" in str(excinfo.value)
         assert "First trial error" not in str(excinfo.value)
