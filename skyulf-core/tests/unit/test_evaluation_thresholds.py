@@ -211,6 +211,19 @@ def test_optimize_thresholds_all_tied_candidates_warn(caplog):
     assert any("degenerate" in message for message in caplog.messages)
 
 
+def test_tied_grid_warning_reports_selected_threshold(caplog):
+    """An even grid omits 0.5, so the warning must name the cutoff used for predictions."""
+    y_true = np.array([0, 1])
+    y_proba = np.array([[1.0, 0.0], [0.0, 1.0]])
+
+    thresholds = optimize_thresholds(
+        y_true, y_proba, metric=f1_score, classes=[0, 1], grid_points=2
+    )
+
+    assert thresholds[1] in (1 / 3, 2 / 3)
+    assert any(f"Selected threshold {thresholds[1]}" in message for message in caplog.messages)
+
+
 def test_optimize_thresholds_stays_quiet_when_the_grid_discriminates(caplog):
     """The degenerate warning must not fire on an ordinary tuning run.
 
