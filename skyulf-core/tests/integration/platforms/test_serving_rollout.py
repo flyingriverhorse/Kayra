@@ -360,12 +360,22 @@ def test_prepared_before_submission_resumes_once(setup, monkeypatch):
         advance(s)
     assert s.client.puts == []
     monkeypatch.setattr(s.api, "_apply", original)
+    checks = []
+    validate = s.api._pending
+
+    def track_pending(record, plan, state):
+        """Keep validation on each side of the write without rechecking the same receipt."""
+        checks.append(record["receipt_id"])
+        return validate(record, plan, state)
+
+    monkeypatch.setattr(s.api, "_pending", track_pending)
     result = s.api.reconcile_rollout(
         s.client, store=s.store, admission=s.admission, clock=lambda: s.clock[0]
     )
     assert result.status == "COMMITTED"
     assert result.state.challenger_percentage == 10
     assert len(s.client.puts) == 1
+    assert len(checks) == len(set(checks)) == 2
 
 
 def test_submission_marker_before_transport_stays_uncertain(setup, monkeypatch):
@@ -453,7 +463,26 @@ def pending_native_response(s, *, extra=None):
     s.client.after_put = after_put
 
 
-def test_native_pending_start_time_stays_prepared_then_commits_once(setup):
+def test_delayed_put_warns_only_on_unchanged_replay(setup, caplog):
+    """Distinguish a delayed read after PUT from an unresolved prior operation."""
+    s = setup
+    previous = deepcopy(s.client.value["config"])
+    s.client.after_put = lambda: s.client.value.update(config=previous)
+    s.clock[0] += timedelta(days=1)
+    first = advance(s)
+    assert first.status == "PREPARED"
+    assert "OUTCOME_UNKNOWN" not in caplog.text
+    result = s.api.reconcile_rollout(
+        s.client, store=s.store, admission=s.admission, clock=lambda: s.clock[0]
+    )
+    assert result == first
+    assert "OUTCOME_UNKNOWN" in caplog.text and first.receipt_id in caplog.text
+    assert "revision 3" in caplog.text and "revision 4" in caplog.text
+    assert "do not resend" in caplog.text
+    assert len(s.client.puts) == 1
+
+
+def test_native_pending_start_time_stays_prepared_then_commits_once(setup, caplog):
     """An ordinary asynchronous native response must not become an unknown write outcome."""
     s = setup
     pending_native_response(s)
@@ -462,6 +491,8 @@ def test_native_pending_start_time_stays_prepared_then_commits_once(setup):
     assert pending.status == "PREPARED"
     assert pending.state.challenger_percentage == 0
     assert len(s.client.puts) == 1
+    assert s.api.reconcile_rollout(s.client, store=s.store, admission=s.admission) == pending
+    assert "OUTCOME_UNKNOWN" not in caplog.text
     s.client.value["config"] = s.client.value.pop("pending_config")
     s.client.value["config"].pop("start_time")
     s.client.value["state"]["config_update"] = "NOT_UPDATING"

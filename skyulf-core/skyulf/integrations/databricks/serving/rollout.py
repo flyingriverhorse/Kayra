@@ -8,6 +8,7 @@ with unauthorized writers. Evidence comes from a trusted monitoring producer;
 this controller does not certify metrics or turn caller PASS into cloud proof.
 """
 
+import logging
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from copy import deepcopy
@@ -328,11 +329,13 @@ def _reconcile(
     plan: RolloutEndpointPlan,
     state: RolloutState,
     clock: Callable[[], datetime],
+    *,
+    just_submitted: bool = False,
 ) -> RolloutResult:
     """Settle only the exact requested next revision, without another policy step."""
     request = _pending(record, plan, state)
     if request.get("submission_state") == "NOT_SUBMITTED":
-        return _apply(client, store, record, plan, state, clock)
+        return _apply(client, store, record, plan, state, clock, request)
     endpoint = _request(client, state.endpoint_name)
     revision = endpoint.get("config", {}).get("config_version")
     target = revision == request["target_config_version"]
@@ -352,7 +355,21 @@ def _reconcile(
             percentage=request["target_percentage"],
         )
         return _result(record)
-    if not target or not ready:
+    if not ready:
+        return _result(record)
+    if not target:
+        # The first GET after a successful PUT can still show the previous revision.
+        if not just_submitted:
+            logging.getLogger(__name__).warning(
+                "Rollout receipt %s remains PREPARED (OUTCOME_UNKNOWN). "
+                "Endpoint %s still serves revision %s with no pending update. "
+                "Inspect the endpoint operation for revision %s and do not resend the PUT. "
+                "Rerun daily_rollout to reconcile once the update settles.",
+                record["receipt_id"],
+                state.endpoint_name,
+                revision,
+                request["target_config_version"],
+            )
         return _result(record)
     timestamp = _time(clock())
     if timestamp < _time(datetime.fromisoformat(record["recorded_at"])):
@@ -480,9 +497,9 @@ def _apply(
     plan: RolloutEndpointPlan,
     state: RolloutState,
     clock: Callable[[], datetime],
+    request: dict[str, Any],
 ) -> RolloutResult:
-    """Recheck readiness immediately before a single request, then verify durability."""
-    request = _pending(record, plan, state)
+    """Submit the validated, unsent intent once and verify its durable outcome."""
     endpoint = _request(client, state.endpoint_name)
     if not _verify(
         client,
@@ -501,7 +518,7 @@ def _apply(
     )
     try:
         _request(client, state.endpoint_name, request["body"])
-        return _reconcile(client, store, record, plan, state, clock)
+        return _reconcile(client, store, record, plan, state, clock, just_submitted=True)
     except Exception as exc:  # noqa: BLE001 - all post-request failures are uncertain writes
         raise RolloutOutcomeUnknownError(
             "Prepared rollout outcome is unknown; reconcile its receipt."
@@ -542,4 +559,4 @@ def advance_rollout(
             _prepare(record, plan, decision, evidence, timestamp),
             expected_receipt_id=record["receipt_id"],
         )
-        return _apply(client, store, prepared, plan, state, clock)
+        return _reconcile(client, store, prepared, plan, state, clock)
