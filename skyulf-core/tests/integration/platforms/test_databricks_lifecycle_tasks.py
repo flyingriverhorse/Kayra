@@ -24,6 +24,33 @@ _GRAPH_GAPS = {
 }
 
 
+def test_phase_receipt_verified_once_before_publication(monkeypatch):
+    """Invalid output must never reach MLflow, and valid tags must match task references."""
+    from skyulf.integrations.databricks.lifecycle import _lifecycle_state as state
+
+    client = Mock()
+    monkeypatch.setattr(state, "require_mlflow", Mock())
+    monkeypatch.setattr(state, "make_registry_client", Mock(return_value=client))
+    store = state.PhaseStore("local", state.LifecycleContext("10", "20"))
+    store.run_id = "run"
+    store.request_digest = "request"
+    with pytest.raises(ValueError, match="Out of range float"):
+        store.complete("prepare", {"score": float("nan")}, None)
+    client.log_dict.assert_not_called()
+    client.set_tag.assert_not_called()
+
+    digest = Mock(wraps=state.evidence_digest)
+    monkeypatch.setattr(state, "evidence_digest", digest)
+    result = store.complete("prepare", {"score": 0.75}, None)
+    receipt = client.log_dict.call_args.args[1]
+    digest.assert_called_once_with(receipt)
+    expected = hashlib.sha256(
+        json.dumps(receipt, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    client.set_tag.assert_called_once_with("run", "skyulf.lifecycle.prepare.receipt", expected)
+    assert result.reference["receipt_sha256"] == expected
+
+
 def test_registration_rechecks_train_receipt_after_evaluation(staged, monkeypatch):
     """Phase-local reuse must not remove the final integrity check before registry mutation."""
     from skyulf.integrations.databricks.training.fitting import candidate
