@@ -122,7 +122,12 @@ def _fit_series(X: Any, column: str) -> tuple[pd.Series, bool]:
     series = X[column]
     if isinstance(series, pl.Series):
         if series.dtype.is_integer():
-            # Resolve the dtype before NumPy conversion, which can panic on Int128.
+            # NumPy conversion can panic even when the 128-bit column is empty.
+            if str(series.dtype) in {"Int128", "UInt128"}:
+                raise TypeError(
+                    f"Winsorize column '{column}' has dtype {series.dtype}. "
+                    "Fitting supports integers up to 64 bits."
+                )
             dtype = pd.api.types.pandas_dtype(str(series.dtype))
             return pd.Series(series.drop_nulls().to_numpy(), dtype=dtype), True
         series = series.to_pandas()
@@ -237,7 +242,12 @@ class WinsorizeApplier(BaseApplier):
     learns_from_data=True,
 )
 class WinsorizeCalculator(BaseCalculator):
-    """Fit per-column clip bounds at the configured lower/upper percentiles."""
+    """Fit per-column clip bounds at the configured lower/upper percentiles.
+
+    Polars integer input supports 8 through 64 bits. The 0th and 100th
+    percentiles preserve exact endpoints. Other percentiles require values
+    in the exact float64 integer range and integral interpolated limits.
+    """
 
     def infer_output_schema(
         self, input_schema: SkyulfSchema, config: dict[str, Any]

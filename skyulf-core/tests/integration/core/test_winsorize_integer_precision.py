@@ -158,14 +158,17 @@ def test_polars_integer_fit_avoids_boxing_rows(monkeypatch, dtype, values):
         assert state["warnings"] == ["Column 'x': Empty or non-numeric"]
 
 
-def test_polars_int128_fit_rejects_before_numpy_conversion(monkeypatch):
+@pytest.mark.parametrize("values", [[-(2**127), None, 2**127 - 1], [None], []])
+def test_polars_int128_fit_rejects_before_numpy_conversion(monkeypatch, values):
     """Unsupported integer widths must fail without reaching the native NumPy converter."""
-    frame = pl.Series("x", [None, 2**80], dtype=pl.Int128).to_frame()
+    frame = pl.Series("x", values, dtype=pl.Int128).to_frame()
 
     def forbid_numpy(series):
         """Fail if a 128-bit column reaches a converter that can panic."""
         raise AssertionError("Int128 cannot be converted to a native NumPy integer.")
 
     monkeypatch.setattr(pl.Series, "to_numpy", forbid_numpy)
-    with pytest.raises(TypeError, match="Int128"):
-        WinsorizeCalculator().fit(frame, {"columns": ["x"]})
+    with pytest.raises(TypeError, match="Winsorize.*'x'.*Int128.*64"):
+        WinsorizeCalculator().fit(
+            frame, {"columns": ["x"], "lower_percentile": 0, "upper_percentile": 100}
+        )
