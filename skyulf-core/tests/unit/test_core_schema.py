@@ -174,6 +174,23 @@ def test_assert_compatible_order_mismatch_when_checked():
     assert exc_info.value.order_mismatch is True
 
 
+@pytest.mark.parametrize(
+    "columns,detail",
+    [
+        (["extra", "a", "c", "b"], "expected 'b', got 'c'"),
+        (["extra", "a", "b", "c", "a"], "duplicate"),
+    ],
+)
+def test_order_error_explains_misaligned_shared_columns(columns, detail):
+    """Report the first misplaced feature independently of unexpected fields."""
+    expected = SkyulfSchema.from_columns(["a", "b", "c"])
+    with pytest.raises(SchemaMismatchError) as exc_info:
+        expected.assert_compatible(SkyulfSchema.from_columns(columns), check_order=True)
+    assert exc_info.value.unexpected == ["extra"]
+    assert exc_info.value.order_mismatch is True
+    assert detail in str(exc_info.value)
+
+
 def test_assert_compatible_order_check_skipped_when_columns_missing():
     """Order checking should be skipped (not double-raise) if columns are missing."""
     expected = SkyulfSchema.from_columns(["a", "b"])

@@ -127,7 +127,7 @@ def test_local_artifact_rejects_reordered_input(tmp_path) -> None:
     path = tmp_path / "local-artifact"
     save_pipeline(pipeline, path)
 
-    with pytest.raises(ValueError, match="column order"):
+    with pytest.raises(ValueError, match="column order.*expected 'city', got 'amount'"):
         predict_pipeline(query[["amount", "city"]], load_pipeline(path))
 
 
