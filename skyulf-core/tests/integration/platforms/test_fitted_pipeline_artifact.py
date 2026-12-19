@@ -67,14 +67,20 @@ def test_pipeline_save_uses_the_versioned_artifact(engine, tmp_path):
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
-def test_fit_engine_survives_existing_pipeline_round_trip(engine: str, tmp_path) -> None:
-    """MLflow packaging must know which local engine produced the fitted state."""
-    pipeline, _ = _fitted_pipeline(engine)
-    path = tmp_path / "pipeline.pkl"
+@pytest.mark.parametrize("suffix", [".pkl", ".pickle"])
+def test_fit_engine_survives_existing_pipeline_round_trip(engine, suffix, tmp_path):
+    """Notebook migration must preserve fitted categories and predictions without a refit."""
+    pipeline, query = _fitted_pipeline(engine)
+    inputs = pl.from_pandas(query) if engine == "polars" else query
+    expected = pipeline.predict(inputs)
+    path = tmp_path / f"pipeline{suffix}"
     pipeline.save(str(path))
-    loaded = SkyulfPipeline.load(str(path))
-
-    assert loaded.fitted_engine == engine
+    assert path.is_file()
+    legacy = SkyulfPipeline.load(str(path))
+    legacy.save(tmp_path / "migrated")
+    restored = SkyulfPipeline.load(tmp_path / "migrated")
+    assert restored.fitted_engine == legacy.fitted_engine == engine
+    np.testing.assert_array_equal(restored.predict(inputs), expected)
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])

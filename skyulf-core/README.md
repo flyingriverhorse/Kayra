@@ -111,54 +111,63 @@ import polars as pl
 from skyulf import SkyulfPipeline
 
 # Synthetic data, built inline so this runs without any files on disk.
-customers = pl.DataFrame(
-    {
-        "age": [43, 38, None, 52, 61, 29, 47, 55],
-        "income": [52000, 61000, 48000, None, 73000, 41000, 58000, 66000],
-        "city": ["NY", "LDN", "LDN", "PAR", "NY", "PAR", "NY", "LDN"],
-        "purchased": [1, 0, 0, 1, 1, 0, 0, 1],
-    }
-)
-pipeline = SkyulfPipeline(
-    {
-        "preprocessing": [
-            {
-                "name": "split",
-                "transformer": "TrainTestSplitter",
-                "params": {"target_column": "purchased", "test_size": 0.2, "random_state": 42},
+customers = pl.DataFrame({
+    "age": [43, 38, None, 52, 61, 29, 47, 55],
+    "income": [52000, 61000, 48000, None, 73000, 41000, 58000, 66000],
+    "city": ["NY", "LDN", "LDN", "PAR", "NY", "PAR", "NY", "LDN"],
+    "purchased": [1, 0, 0, 1, 1, 0, 0, 1],
+})
+pipeline = SkyulfPipeline({
+    "preprocessing": [
+        {
+            "name": "split",
+            "transformer": "TrainTestSplitter",
+            "params": {
+                "target_column": "purchased",
+                "test_size": 0.25,
+                "stratify": True,
+                "random_state": 42,
             },
-            {
-                "name": "impute_income",
-                "transformer": "SimpleImputer",
-                "params": {"columns": ["income"], "strategy": "median"},
-            },
-            {
-                "name": "encode_city",
-                "transformer": "OneHotEncoder",
-                "params": {"columns": ["city"], "drop_original": True, "handle_unknown": "ignore"},
-            },
-        ],
-        "modeling": {
-            "type": "logistic_regression",
-            "params": {"max_iter": 500, "random_state": 42},
         },
-    }
-)
+        {
+            "name": "impute_numeric",
+            "transformer": "SimpleImputer",
+            "params": {"columns": ["age", "income"], "strategy": "median"},
+        },
+        {
+            "name": "encode_city",
+            "transformer": "OneHotEncoder",
+            "params": {"columns": ["city"], "drop_original": True, "handle_unknown": "ignore"},
+        },
+    ],
+    "modeling": {
+        "type": "logistic_regression",
+        "params": {"max_iter": 500, "random_state": 42},
+    },
+})
 
 pipeline.fit(customers, target_column="purchased")
-pipeline.save("customer_model.pkl")
-new_customers = pl.DataFrame(
-    {
-        "age": [35, 48],
-        "income": [55000, None],
-        "city": ["PAR", "NY"],
-    }
-)
-predictions = SkyulfPipeline.load("customer_model.pkl").predict(new_customers)
+pipeline.save("customer_model")
+new_customers = pl.DataFrame({
+    "age": [35, 48],
+    "income": [55000, None],
+    "city": ["PAR", "NY"],
+})
+predictions = SkyulfPipeline.load("customer_model").predict(new_customers)
 ```
 
 See [`examples/00_quickstart.ipynb`](https://github.com/flyingriverhorse/Kayra/blob/master/skyulf-core/examples/00_quickstart.ipynb) for a
 complete, executed save/load round trip.
+
+Use a fresh directory for each export. The directory includes a versioned
+manifest and a pickled pipeline. Only load artifacts from trusted producers.
+
+Existing notebooks can still save a single file by using a `.pkl` or `.pickle`
+suffix. To migrate a trusted file, load it in its original environment and run
+`SkyulfPipeline.load("customer_model.pkl").save("customer_model_v2")`.
+Compare predictions on held-out rows before switching the notebook to the new
+directory. If the file predates the recorded fit engine or input schemas, refit
+from the original training data before exporting.
 
 ## How it fits together
 
