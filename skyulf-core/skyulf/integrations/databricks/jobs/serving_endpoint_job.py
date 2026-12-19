@@ -15,8 +15,8 @@ from ..lifecycle.workflow import bind_target_name
 from ..projects.yaml_config import read_yaml_mapping
 from ..serving.contracts import PinnedEndpointPlan, PinnedEndpointSpec, is_uc_identifier
 from ..serving.endpoints import (
-    _download_pinned_package,
-    _inspect_pinned_package,
+    download_pinned_package,
+    inspect_pinned_package,
     query_named_records,
     validate_named_rows,
 )
@@ -498,14 +498,14 @@ def run_serving_endpoint(
         registry_client.get_model_version_by_alias(settings["model_name"], "champion").version
     )
     spec = _spec(settings, version)
-    resolved, package = _download_pinned_package(
+    resolved, package = download_pinned_package(
         spec,
         tracking_uri=settings.get("tracking_uri", "databricks"),
         registry_uri=settings.get("registry_uri", "databricks-uc"),
     )
     package = package.resolve(strict=True)
     inspected = _package_files(package)
-    plan = _inspect_pinned_package(spec, resolved, package)
+    plan = inspect_pinned_package(spec, resolved, package)
     keys = request_record_keys(spark, registry_client, plan, source_table)
     sql = settings["sql_function"]
     function = (

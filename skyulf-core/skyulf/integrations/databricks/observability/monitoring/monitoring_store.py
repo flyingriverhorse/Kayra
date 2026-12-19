@@ -10,10 +10,10 @@ from uuid import uuid4
 from ...shared._contracts import table_name
 from .monitoring_config import (
     MonitorConfig,
-    _unique_json_object,
     json_digest,
     qualified_name,
     store_namespace,
+    unique_json_object,
     validate_monitor_scope,
 )
 from .monitoring_dashboard_views import (
@@ -471,7 +471,7 @@ def _inventory_config(row: Any, scope: tuple[str, str] | None = None) -> Monitor
     """Reject inconsistent controls unless a verified identity excludes this enrollment."""
     payload = json.loads(
         row["config_json"],
-        object_pairs_hook=lambda pairs: _unique_json_object(
+        object_pairs_hook=lambda pairs: unique_json_object(
             pairs, message="Duplicate monitoring inventory JSON key."
         ),
     )

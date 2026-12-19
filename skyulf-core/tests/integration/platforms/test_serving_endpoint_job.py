@@ -565,8 +565,8 @@ def prepared_job(endpoint_project, monkeypatch, tmp_path):
         spec, {}, ("value",), (("value", "float64"),), (("prediction", "float64"),)
     )
     prepare = Mock(return_value=plan)
-    monkeypatch.setattr(api, "_download_pinned_package", Mock(return_value=(Mock(), tmp_path)))
-    monkeypatch.setattr(api, "_inspect_pinned_package", prepare)
+    monkeypatch.setattr(api, "download_pinned_package", Mock(return_value=(Mock(), tmp_path)))
+    monkeypatch.setattr(api, "inspect_pinned_package", prepare)
     raw = [{"value": 2.0}, {"value": 3.0}]
     monkeypatch.setattr(api, "sample_serving_rows", Mock(return_value=raw))
     monkeypatch.setattr(api, "_sql_input_frame", Mock(return_value=(Mock(), "ordinal")))

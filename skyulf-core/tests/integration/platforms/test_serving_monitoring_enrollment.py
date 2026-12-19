@@ -60,8 +60,8 @@ def delivery(monkeypatch, tmp_path):
         metadata=SimpleNamespace(metadata={"skyulf_artifact_kind": "local_pipeline"}),
         predict=lambda frame: pd.DataFrame({"prediction": frame["value"] * 2}),
     )
-    monkeypatch.setattr(job, "_download_pinned_package", Mock(return_value=(Mock(), tmp_path)))
-    monkeypatch.setattr(job, "_inspect_pinned_package", prepare)
+    monkeypatch.setattr(job, "download_pinned_package", Mock(return_value=(Mock(), tmp_path)))
+    monkeypatch.setattr(job, "inspect_pinned_package", prepare)
     monkeypatch.setattr(job, "_load_pyfunc", lambda *args: model)
     monkeypatch.setattr(job, "request_record_keys", lambda *args: ())
     monkeypatch.setattr(job, "sample_serving_rows", lambda *args, **kwargs: [{"value": 2.0}])
@@ -526,7 +526,7 @@ def test_model_set_enrolls_with_a_record_key_label_table(delivery, saved_set, mo
             record_key_columns=("record_id",),
         )
 
-    monkeypatch.setattr(job, "_inspect_pinned_package", prepare)
+    monkeypatch.setattr(job, "inspect_pinned_package", prepare)
     delivery.values.update(
         monitoring_label_table="main.silver.records",
         monitoring_result_available_at_column="month",

@@ -66,7 +66,7 @@ from ..spark.spark_model import (
 )
 
 
-class _ArtifactPythonModel[T: FittedPipelineArtifact | ModelSetArtifact](mlflow.pyfunc.PythonModel):
+class ArtifactPythonModel[T: FittedPipelineArtifact | ModelSetArtifact](mlflow.pyfunc.PythonModel):
     """Validate saved policy and transport consistently for local and Spark pyfunc calls."""
 
     def __init__(
@@ -151,7 +151,7 @@ class _ArtifactPythonModel[T: FittedPipelineArtifact | ModelSetArtifact](mlflow.
         )
 
 
-class SkyulfPipelinePythonModel(_ArtifactPythonModel[FittedPipelineArtifact]):
+class SkyulfPipelinePythonModel(ArtifactPythonModel[FittedPipelineArtifact]):
     """Load one fitted pandas/Polars pipeline and retain its recorded execution engine."""
 
     def load_context(self, context: Any) -> None:
@@ -267,10 +267,10 @@ def _input_example(artifact: FittedPipelineArtifact) -> pd.DataFrame:
 
 def pip_requirements(artifact: FittedPipelineArtifact) -> list[str]:
     """Pin the fitted runtime and optional MLflow flavor for reproducible loading."""
-    return _manifest_requirements(artifact.manifest)
+    return manifest_requirements(artifact.manifest)
 
 
-def _manifest_requirements(manifest: FittedPipelineManifest) -> list[str]:
+def manifest_requirements(manifest: FittedPipelineManifest) -> list[str]:
     """Build ordered environment pins from the validated component metadata alone."""
     return list(
         dict.fromkeys(

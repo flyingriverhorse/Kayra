@@ -58,10 +58,10 @@ from ..spark.spark_model import (
     artifact_inputs,
     optional_partition_certificate,
 )
-from .pipeline_model import _ArtifactPythonModel, _manifest_requirements, validate_model_destination
+from .pipeline_model import ArtifactPythonModel, manifest_requirements, validate_model_destination
 
 
-class SkyulfModelSetPythonModel(_ArtifactPythonModel[ModelSetArtifact]):
+class SkyulfModelSetPythonModel(ArtifactPythonModel[ModelSetArtifact]):
     """Execute the frozen components and composition shipped in one package."""
 
     def load_context(self, context: Any) -> None:
@@ -112,7 +112,7 @@ def model_set_save_options(
 
     def collect_pins(branch: str, manifest: FittedPipelineManifest) -> None:
         """Retain only dependency strings, even if Spark rejects this component."""
-        component_pins[branch] = _manifest_requirements(manifest)
+        component_pins[branch] = manifest_requirements(manifest)
 
     certificate = optional_partition_certificate(artifact, on_manifest=collect_pins)
     # Optional certification also catches integrity errors. Fail closed before using pins.
@@ -167,7 +167,7 @@ def _set_requirements(
         pins = component_pins.get(component.branch) if component_pins is not None else None
         if pins is None:
             path = artifact.directory / "components" / component.branch
-            pins = _manifest_requirements(load_pipeline(path).manifest)
+            pins = manifest_requirements(load_pipeline(path).manifest)
         _merge_requirements(requirements, pins)
     source = read_bounded_artifact(artifact.directory / "composition.py", MAX_PROJECT_SOURCE_BYTES)
     _merge_requirements(requirements, source_project_requirements(source.decode("utf-8")))

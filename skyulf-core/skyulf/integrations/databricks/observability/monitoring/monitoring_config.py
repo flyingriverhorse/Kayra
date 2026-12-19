@@ -275,7 +275,7 @@ def parse_drift_thresholds(value: str) -> dict[str, Any]:
 def parse_performance_policies(value: str) -> dict[str, dict]:
     """Validate every named model policy before any model writes predictions."""
     try:
-        policies = json.loads(value, object_pairs_hook=_unique_json_object)
+        policies = json.loads(value, object_pairs_hook=unique_json_object)
     except (TypeError, ValueError) as error:
         raise ValueError("monitoring_performance_policies must be a JSON object.") from error
     if type(policies) is not dict:
@@ -288,7 +288,7 @@ def parse_performance_policies(value: str) -> dict[str, dict]:
     return policies
 
 
-def _unique_json_object(
+def unique_json_object(
     pairs: list[tuple[str, Any]],
     *,
     message: str = "Duplicate monitoring performance policy JSON key.",

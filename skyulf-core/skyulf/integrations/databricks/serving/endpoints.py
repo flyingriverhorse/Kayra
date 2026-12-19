@@ -189,13 +189,13 @@ def prepare_pinned_endpoint(
     Registry and tracking URI selection is explicit. This function performs
     read-only MLflow operations and never changes process-global stores.
     """
-    resolved, package_path = _download_pinned_package(
+    resolved, package_path = download_pinned_package(
         spec, tracking_uri=tracking_uri, registry_uri=registry_uri
     )
-    return _inspect_pinned_package(spec, resolved, package_path)
+    return inspect_pinned_package(spec, resolved, package_path)
 
 
-def _download_pinned_package(
+def download_pinned_package(
     spec: PinnedEndpointSpec, *, tracking_uri: str | None, registry_uri: str | None
 ) -> tuple[ResolvedModel, Path]:
     """Fetch one concrete package with its independently resolved registry identity."""
@@ -218,7 +218,7 @@ def _download_pinned_package(
     return resolved, package_path
 
 
-def _inspect_pinned_package(
+def inspect_pinned_package(
     spec: PinnedEndpointSpec, resolved: ResolvedModel, package_path: Path
 ) -> PinnedEndpointPlan:
     """Check the downloaded artifact against the resolved registry identity and selector."""
