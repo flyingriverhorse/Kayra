@@ -98,10 +98,17 @@ def get_hyperparameters(model_key: str) -> list[dict[str, Any]]:
 
 
 def _paired_spaces(
-    classifier: str, regressor: str, **candidates: list[Any]
+    classifier: str,
+    regressor: str,
+    *,
+    regressor_criterion: list[str] | None = None,
+    **candidates: list[Any],
 ) -> dict[str, dict[str, list[Any]]]:
-    """Define matching search spaces once while keeping each model's lists independent."""
-    return {classifier: candidates, regressor: deepcopy(candidates)}
+    """Share candidates while preserving each model's list ownership and search order."""
+    regression = deepcopy(candidates)
+    if regressor_criterion is not None:
+        regression["criterion"] = regressor_criterion
+    return {classifier: candidates, regressor: regression}
 
 
 # ---------------------------------------------------------------------------
@@ -129,22 +136,17 @@ DEFAULT_SEARCH_SPACES: dict[str, Any] = {
         "alpha": [1e-5, 1e-4, 1e-3, 1e-2],
         "max_iter": [500, 1000, 2000],
     },
-    "random_forest_classifier": {
-        "n_estimators": [50, 100, 200, 500],
-        "max_depth": [None, 5, 10, 20, 30, 50],
-        "min_samples_split": [2, 5, 10, 20],
-        "min_samples_leaf": [1, 2, 4, 8],
-        "criterion": ["gini", "entropy", "log_loss"],
-        "bootstrap": [True, False],
-    },
-    "random_forest_regressor": {
-        "n_estimators": [50, 100, 200, 500],
-        "max_depth": [None, 5, 10, 20, 30, 50],
-        "min_samples_split": [2, 5, 10, 20],
-        "min_samples_leaf": [1, 2, 4, 8],
-        "criterion": ["squared_error", "friedman_mse", "absolute_error"],
-        "bootstrap": [True, False],
-    },
+    **_paired_spaces(
+        "random_forest_classifier",
+        "random_forest_regressor",
+        n_estimators=[50, 100, 200, 500],
+        max_depth=[None, 5, 10, 20, 30, 50],
+        min_samples_split=[2, 5, 10, 20],
+        min_samples_leaf=[1, 2, 4, 8],
+        criterion=["gini", "entropy", "log_loss"],
+        regressor_criterion=["squared_error", "friedman_mse", "absolute_error"],
+        bootstrap=[True, False],
+    ),
     "ridge_regression": {
         "alpha": [0.01, 0.1, 1.0, 10.0, 100.0],
         "solver": ["auto", "svd", "cholesky", "lsqr", "sparse_cg", "sag", "saga"],
@@ -179,18 +181,15 @@ DEFAULT_SEARCH_SPACES: dict[str, Any] = {
         weights=["uniform", "distance"],
         algorithm=["auto", "ball_tree", "kd_tree", "brute"],
     ),
-    "decision_tree_classifier": {
-        "max_depth": [None, 3, 5, 10, 20],
-        "min_samples_split": [2, 5, 10],
-        "min_samples_leaf": [1, 2, 4],
-        "criterion": ["gini", "entropy"],
-    },
-    "decision_tree_regressor": {
-        "max_depth": [None, 3, 5, 10, 20],
-        "min_samples_split": [2, 5, 10],
-        "min_samples_leaf": [1, 2, 4],
-        "criterion": ["squared_error", "friedman_mse", "absolute_error"],
-    },
+    **_paired_spaces(
+        "decision_tree_classifier",
+        "decision_tree_regressor",
+        max_depth=[None, 3, 5, 10, 20],
+        min_samples_split=[2, 5, 10],
+        min_samples_leaf=[1, 2, 4],
+        criterion=["gini", "entropy"],
+        regressor_criterion=["squared_error", "friedman_mse", "absolute_error"],
+    ),
     **_paired_spaces(
         "gradient_boosting_classifier",
         "gradient_boosting_regressor",
@@ -240,22 +239,17 @@ DEFAULT_SEARCH_SPACES: dict[str, Any] = {
     # Voting regression tunes the selected learners via build_ensemble_search_space.
     "voting_regressor": {},
     **_paired_spaces("stacking_classifier", "stacking_regressor", cv=[3, 5, 10]),
-    "extra_trees_classifier": {
-        "n_estimators": [50, 100, 200, 500],
-        "max_depth": [None, 5, 10, 20, 50],
-        "min_samples_split": [2, 5, 10],
-        "min_samples_leaf": [1, 2, 4],
-        "criterion": ["gini", "entropy", "log_loss"],
-        "bootstrap": [False, True],
-    },
-    "extra_trees_regressor": {
-        "n_estimators": [50, 100, 200, 500],
-        "max_depth": [None, 5, 10, 20, 50],
-        "min_samples_split": [2, 5, 10],
-        "min_samples_leaf": [1, 2, 4],
-        "criterion": ["squared_error", "absolute_error", "friedman_mse"],
-        "bootstrap": [False, True],
-    },
+    **_paired_spaces(
+        "extra_trees_classifier",
+        "extra_trees_regressor",
+        n_estimators=[50, 100, 200, 500],
+        max_depth=[None, 5, 10, 20, 50],
+        min_samples_split=[2, 5, 10],
+        min_samples_leaf=[1, 2, 4],
+        criterion=["gini", "entropy", "log_loss"],
+        regressor_criterion=["squared_error", "absolute_error", "friedman_mse"],
+        bootstrap=[False, True],
+    ),
     **_paired_spaces(
         "hist_gradient_boosting_classifier",
         "hist_gradient_boosting_regressor",
@@ -325,20 +319,16 @@ GRID_SEARCH_SPACES: dict[str, Any] = {
         "alpha": [1e-4, 1e-3],
         "max_iter": [1000],
     },
-    "random_forest_classifier": {
-        "n_estimators": [100, 200, 500],
-        "max_depth": [5, 10, 20],
-        "min_samples_split": [2, 10],
-        "min_samples_leaf": [1, 4],
-        "criterion": ["gini", "entropy"],
-    },
-    "random_forest_regressor": {
-        "n_estimators": [100, 200, 500],
-        "max_depth": [5, 10, 20],
-        "min_samples_split": [2, 10],
-        "min_samples_leaf": [1, 4],
-        "criterion": ["squared_error", "friedman_mse"],
-    },
+    **_paired_spaces(
+        "random_forest_classifier",
+        "random_forest_regressor",
+        n_estimators=[100, 200, 500],
+        max_depth=[5, 10, 20],
+        min_samples_split=[2, 10],
+        min_samples_leaf=[1, 4],
+        criterion=["gini", "entropy"],
+        regressor_criterion=["squared_error", "friedman_mse"],
+    ),
     "ridge_regression": {
         "alpha": [0.01, 0.1, 1.0, 10.0, 100.0],
         "solver": ["auto", "saga"],
@@ -372,16 +362,14 @@ GRID_SEARCH_SPACES: dict[str, Any] = {
         weights=["uniform", "distance"],
         algorithm=["auto"],
     ),
-    "decision_tree_classifier": {
-        "max_depth": [5, 10, 20],
-        "min_samples_split": [2, 5, 10],
-        "criterion": ["gini", "entropy"],
-    },
-    "decision_tree_regressor": {
-        "max_depth": [5, 10, 20],
-        "min_samples_split": [2, 5, 10],
-        "criterion": ["squared_error", "friedman_mse"],
-    },
+    **_paired_spaces(
+        "decision_tree_classifier",
+        "decision_tree_regressor",
+        max_depth=[5, 10, 20],
+        min_samples_split=[2, 5, 10],
+        criterion=["gini", "entropy"],
+        regressor_criterion=["squared_error", "friedman_mse"],
+    ),
     **_paired_spaces(
         "gradient_boosting_classifier",
         "gradient_boosting_regressor",
@@ -427,18 +415,15 @@ GRID_SEARCH_SPACES: dict[str, Any] = {
     },
     "voting_regressor": {},
     **_paired_spaces("stacking_classifier", "stacking_regressor", cv=[3, 5]),
-    "extra_trees_classifier": {
-        "n_estimators": [100, 200, 500],
-        "max_depth": [5, 10, 20],
-        "min_samples_split": [2, 5],
-        "criterion": ["gini", "entropy"],
-    },
-    "extra_trees_regressor": {
-        "n_estimators": [100, 200, 500],
-        "max_depth": [5, 10, 20],
-        "min_samples_split": [2, 5],
-        "criterion": ["squared_error", "friedman_mse"],
-    },
+    **_paired_spaces(
+        "extra_trees_classifier",
+        "extra_trees_regressor",
+        n_estimators=[100, 200, 500],
+        max_depth=[5, 10, 20],
+        min_samples_split=[2, 5],
+        criterion=["gini", "entropy"],
+        regressor_criterion=["squared_error", "friedman_mse"],
+    ),
     **_paired_spaces(
         "hist_gradient_boosting_classifier",
         "hist_gradient_boosting_regressor",

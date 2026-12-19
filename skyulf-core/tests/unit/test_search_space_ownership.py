@@ -46,6 +46,25 @@ def test_paired_search_spaces_are_independent(registry_name, family):
     assert all(classifier[key] is not regressor[key] for key in classifier)
 
 
+@pytest.mark.parametrize("registry_name", ["DEFAULT_SEARCH_SPACES", "GRID_SEARCH_SPACES"])
+@pytest.mark.parametrize("family", ["random_forest", "decision_tree", "extra_trees"])
+def test_tree_spaces_preserve_order_and_distinct_criteria(registry_name, family):
+    """Changing candidate order can change the winner when two trials tie."""
+    spaces = getattr(_registry, registry_name)
+    classifier = spaces[f"{family}_classifier"]
+    regressor = spaces[f"{family}_regressor"]
+    criteria = ["gini", "entropy"]
+    losses = ["squared_error", "friedman_mse"]
+    if registry_name == "DEFAULT_SEARCH_SPACES":
+        if family != "decision_tree":
+            criteria.append("log_loss")
+        losses.insert(1 if family == "extra_trees" else 2, "absolute_error")
+
+    assert classifier["criterion"] == criteria
+    assert list(regressor.items()) == list((classifier | {"criterion": losses}).items())
+    assert all(classifier[key] is not regressor[key] for key in classifier)
+
+
 @pytest.mark.parametrize("strategy", STRATEGIES)
 @pytest.mark.parametrize("model_key", ["random_forest_classifier", "voting_regressor", "unknown"])
 def test_editing_one_search_space_does_not_change_later_requests(model_key, strategy):
