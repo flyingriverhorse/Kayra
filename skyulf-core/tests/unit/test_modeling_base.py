@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from sklearn.datasets import make_classification, make_regression
+from sklearn.metrics import roc_auc_score
 
 from skyulf.data.dataset import SplitDataset
 from skyulf.modeling.base import BaseModelApplier, BaseModelCalculator, StatefulEstimator
@@ -539,6 +540,59 @@ def test_evaluate_classification_returns_report():
     report = estimator.evaluate(dataset, "target")
     assert report["problem_type"] == "classification"
     assert "accuracy" in report["splits"]["test"].metrics
+
+
+def test_evaluate_reuses_probabilities_for_each_split(monkeypatch):
+    """Raw predictions and report curves must share one probability pass per split."""
+    dataset, _ = _classification_dataset()
+    estimator = StatefulEstimator(LogisticRegressionCalculator(), LogisticRegressionApplier(), "lr")
+    estimator.fit_predict(dataset, "target", config={})
+    model = estimator.model
+    assert model is not None
+    predict_proba = model.predict_proba
+    calls = []
+
+    def record_probabilities(X):
+        """Record the real classifier output before it is serialized."""
+        probabilities = predict_proba(X)
+        calls.append(probabilities)
+        return probabilities
+
+    monkeypatch.setattr(model, "predict_proba", record_probabilities)
+    report = estimator.evaluate(dataset, "target")
+
+    assert len(calls) == 2
+    for split, probabilities in zip(("train", "test"), calls, strict=True):
+        raw = report["raw_data"]["splits"][split]["y_proba"]
+        assert raw == {"classes": ["0", "1"], "values": probabilities.tolist()}
+        result = report["splits"][split]
+        assert result.classification.roc_curves[0].auc == result.metrics["roc_auc"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_evaluate_keeps_model_scores_for_custom_applier(reverse):
+    """Reordered or rounded export probabilities must not change model metrics."""
+    dataset, frame = _classification_dataset()
+
+    class ExportApplier(LogisticRegressionApplier):
+        def predict_proba(self, df, model_artifact):
+            """Customize the exported probabilities without changing the model."""
+            values = super().predict_proba(df, model_artifact)
+            assert values is not None
+            return values.iloc[:, ::-1] if reverse else values.round()
+
+    estimator = StatefulEstimator(LogisticRegressionCalculator(), ExportApplier(), "lr")
+    estimator.fit_predict(dataset, "target", config={})
+    report = estimator.evaluate(dataset, "target")
+
+    test = frame.iloc[160:]
+    assert estimator.model is not None
+    scores = estimator.model.predict_proba(test.drop(columns="target").to_numpy())
+    raw = report["raw_data"]["splits"]["test"]["y_proba"]
+    assert raw["values"] == (scores[:, ::-1] if reverse else scores.round()).tolist()
+    assert report["splits"]["test"].metrics["roc_auc"] == pytest.approx(
+        roc_auc_score(test["target"], scores[:, 1])
+    )
 
 
 def test_evaluate_regression_returns_report():

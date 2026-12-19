@@ -33,27 +33,16 @@ def evaluate_classification_model(
     dataset_name: str = "test",
     *,
     predictions: Any | None = None,
+    probabilities: np.ndarray | None = None,
 ) -> ModelEvaluationReport:
-    """Evaluate classification, reusing supplied deployed predictions when available."""
+    """Reuse deployed predictions and probabilities in the model's class order."""
     # Convert to Numpy for compatibility
     X_test_np, y_test_np = SklearnBridge.to_sklearn((X_test, y_test), validate_features=True)
 
-    # Generate predictions and probabilities once, then reuse them below both
-    # for the curve data and for metrics (previously each was redundantly
-    # recomputed inside calculate_classification_metrics too).
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", message=".*valid feature names.*")
         y_pred = _evaluation_predictions(model, X_test_np, predictions)
-    y_prob = None
-    if hasattr(model, "predict_proba"):
-        try:
-            with warnings.catch_warnings():
-                warnings.filterwarnings("ignore", message=".*valid feature names.*")
-                y_prob = model.predict_proba(X_test_np)
-        except Exception:  # noqa: BLE001 - predict_proba is optional and raises many model-specific errors; logged
-            logger.info(
-                "predict_proba unavailable; probability-based outputs skipped", exc_info=True
-            )
+        y_prob = _evaluation_probabilities(model, X_test_np, probabilities)
 
     # Calculate scalar metrics, reusing the already-computed conversion/predictions
     omitted_metrics: dict[str, str] = {}
@@ -181,6 +170,19 @@ def _compute_confusion_matrix(
     matrix_data = cm.tolist()
 
     return ConfusionMatrixData(labels=display_labels, matrix=matrix_data)
+
+
+def _evaluation_probabilities(model: Any, X: Any, probabilities: np.ndarray | None) -> Any:
+    """Use the original probability matrix when the caller already computed it."""
+    if probabilities is not None:
+        return probabilities
+    if not hasattr(model, "predict_proba"):
+        return None
+    try:
+        return model.predict_proba(X)
+    except Exception:  # noqa: BLE001 - predict_proba is optional and raises model-specific errors
+        logger.info("predict_proba unavailable; probability-based outputs skipped", exc_info=True)
+        return None
 
 
 def _evaluation_predictions(model: Any, X: Any, predictions: Any | None) -> Any:

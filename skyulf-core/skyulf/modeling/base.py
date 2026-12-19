@@ -688,11 +688,17 @@ class StatefulEstimator:
             )
             return split_report
 
-        y_proba = self._predict_proba_payload(X, problem_type)
+        y_proba, probabilities = self._split_probabilities(X, problem_type)
         evaluation_data["splits"][split_name] = self._build_split_raw_data(y, y_pred, y_proba)
 
         return self._evaluate_split_with_model(
-            model_to_evaluate, split_name, X, y, problem_type, predictions=y_pred
+            model_to_evaluate,
+            split_name,
+            X,
+            y,
+            problem_type,
+            predictions=y_pred,
+            probabilities=probabilities,
         )
 
     @staticmethod
@@ -747,18 +753,23 @@ class StatefulEstimator:
             return self.model[0]
         return self.model
 
-    def _predict_proba_payload(self, X: Any, problem_type: str) -> dict[str, Any] | None:
-        """Returns the ``{"classes", "values"}`` probability payload for classification splits."""
+    def _split_probabilities(
+        self, X: Any, problem_type: str
+    ) -> tuple[dict[str, Any] | None, Any | None]:
+        """Return the export payload and, for unmodified sklearn output, the metric input."""
         if problem_type != "classification":
-            return None
-        y_proba_df = self.applier.predict_proba(X, self.model)
-        if y_proba_df is None:
-            return None
-        y_proba_df = cast(pd.DataFrame, y_proba_df)
-        return {
-            "classes": y_proba_df.columns.tolist(),
-            "values": y_proba_df.to_numpy().tolist(),
-        }
+            return None, None
+        from .sklearn_wrapper import SklearnApplier  # noqa: PLC0415 - imports the base classes
+
+        predict_proba = self.applier.predict_proba
+        frame = cast(pd.DataFrame | None, predict_proba(X, self.model))
+        if frame is None:
+            return None, None
+        values = frame.to_numpy()
+        payload = {"classes": frame.columns.tolist(), "values": values.tolist()}
+        # A custom applier can round or reorder probabilities for export.
+        direct = getattr(predict_proba, "__func__", None) is SklearnApplier.predict_proba
+        return payload, values if direct else None
 
     @staticmethod
     def _evaluate_split_with_model(
@@ -770,6 +781,7 @@ class StatefulEstimator:
         reference_column: str = "",
         *,
         predictions: Any | None = None,
+        probabilities: Any | None = None,
     ) -> Any:
         """Dispatches to the classification, regression, or clustering evaluator.
 
@@ -784,6 +796,7 @@ class StatefulEstimator:
                 X_test=X,
                 y_test=y,
                 predictions=predictions,
+                probabilities=probabilities,
             )
         elif problem_type == "regression":
             return evaluate_regression_model(
