@@ -26,7 +26,7 @@ from ..base import BaseModelCalculator
 from ..cross_validation import _apply_fold_preprocessing
 from .cv_policy import FrozenSplit, take_rows
 from .fold_pipeline import FoldAwareModelStep
-from .metrics import resolve_scorer
+from .metrics import CUSTOM_SCORER_BUILDERS, resolve_scorer
 from .params import clean_search_space, instantiate_model, seed_params
 from .schemas import TuningConfig, TuningResult
 
@@ -111,6 +111,25 @@ def _candidate_evaluation_view(
     return view, original_valid
 
 
+def _uses_only_labels(metric: Any) -> bool:
+    """Keep calibration for callable and registered scorers, including built-in overrides."""
+    return (
+        type(metric) is str
+        and metric not in CUSTOM_SCORER_BUILDERS
+        and metric
+        in (
+            "accuracy",
+            "balanced_accuracy",
+            "precision",
+            "recall",
+            "f1",
+            "precision_weighted",
+            "recall_weighted",
+            "f1_weighted",
+        )
+    )
+
+
 def _skip_unused_svc_calibration(
     model: Any, params: dict[str, Any], metric: Any, evaluation_metrics: dict | None
 ) -> None:
@@ -118,8 +137,7 @@ def _skip_unused_svc_calibration(
     if (
         type(model) is SVC
         and evaluation_metrics is None
-        and type(metric) is str
-        and metric in ("accuracy", "balanced_accuracy", "precision", "recall", "f1")
+        and _uses_only_labels(metric)
         and model.probability is True
         and "probability" not in params
         and type(model.random_state) is int

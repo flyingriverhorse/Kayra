@@ -347,6 +347,48 @@ def test_svc_calibration_only_where_needed(monkeypatch, strategy, metric, extra,
     assert ("probability" in result.best_params) == ("probability" in extra)
 
 
+@pytest.mark.parametrize("metric", ["f1", "precision", "recall", "pr_auc", "accuracy"])
+def test_multiclass_svc_matches_fully_calibrated_search(monkeypatch, metric):
+    """Preserve the winner and its probabilities, even when a custom scorer needs them."""
+    from sklearn.metrics import get_scorer
+    from sklearn.svm import SVC
+
+    from skyulf.modeling.classification import SVCCalculator
+
+    if metric == "accuracy":
+        # A registered scorer takes precedence over the built-in metric of the same name.
+        monkeypatch.setitem(CUSTOM_SCORER_BUILDERS, metric, lambda: get_scorer("neg_log_loss"))
+    X, y = make_classification(
+        n_samples=90, n_classes=3, n_informative=4, class_sep=2, random_state=7
+    )
+    config = TuningConfig(
+        strategy="grid",
+        metric=metric,
+        search_space={"C": [0.5, 2.0]},
+        cv_type="stratified_k_fold",
+        cv_folds=3,
+        random_state=11,
+    )
+    fit = SVC.fit
+    calibrated = []
+
+    def record(model, *args, **kwargs):
+        """Track real probability fits across search and refit."""
+        calibrated.append(model.probability)
+        return fit(model, *args, **kwargs)
+
+    monkeypatch.setattr(SVC, "fit", record)
+    model, result = TuningCalculator(SVCCalculator()).fit(X, y, config)
+    config.search_space["probability"] = [True]
+    reference, baseline = TuningCalculator(SVCCalculator()).fit(X, y, config)
+    assert result.best_params["C"] == baseline.best_params["C"]
+    assert result.best_score == pytest.approx(baseline.best_score)
+    np.testing.assert_array_equal(model.classes_, reference.classes_)
+    np.testing.assert_allclose(model.predict_proba(X), reference.predict_proba(X))
+    assert calibrated[:7] == [metric in ("pr_auc", "accuracy")] * 6 + [True]
+    assert calibrated[7:] == [True] * 7
+
+
 def test_fit_grid_search_trials_count():
     """Number of trials should equal the product of search space cardinalities."""
     X, y = _clf_xy()
