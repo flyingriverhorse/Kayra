@@ -3,6 +3,7 @@
 import inspect
 import logging
 import warnings
+from collections.abc import Iterator
 from typing import Any, cast
 
 import pandas as pd
@@ -21,6 +22,17 @@ from ._sample_weights import SampleWeightError
 from .base import BaseModelApplier, BaseModelCalculator
 
 logger = logging.getLogger(__name__)
+
+
+def _convergence_warnings(
+    caught: list[warnings.WarningMessage],
+) -> Iterator[warnings.WarningMessage]:
+    """Yield solver warnings in order and re-emit other diagnostics at their original locations."""
+    for w in caught:
+        if issubclass(w.category, ConvergenceWarning):
+            yield w
+        else:
+            warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
 
 
 def _validate_feature_schema(data: Any, model: Any) -> None:
@@ -122,14 +134,11 @@ class SklearnCalculator(BaseModelCalculator):
             model.callbacks = None
         if hasattr(X, "columns"):
             model._skyulf_input_schema = SkyulfSchema.from_dataframe(X)
-        for w in caught:
-            if issubclass(w.category, ConvergenceWarning):
-                conv_msg = f"{self.model_class.__name__} did not fully converge: {w.message}"
-                logger.warning(conv_msg)
-                if log_callback:
-                    log_callback(conv_msg)
-            else:
-                warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
+        for w in _convergence_warnings(caught):
+            conv_msg = f"{self.model_class.__name__} did not fully converge: {w.message}"
+            logger.warning(conv_msg)
+            if log_callback:
+                log_callback(conv_msg)
 
         return model
 

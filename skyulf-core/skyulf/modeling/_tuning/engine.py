@@ -22,7 +22,6 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import pandas as pd
-from sklearn.exceptions import ConvergenceWarning
 from sklearn.pipeline import Pipeline
 
 from .._cv_weights import fit_preprocessor
@@ -42,6 +41,7 @@ from .._sample_weights import SampleWeightError
 from ..base import BaseModelApplier, BaseModelCalculator
 from ..cross_validation import _sort_by_time
 from ..pruning import resolve_pruning_plan, unsupported_pruning_reason
+from ..sklearn_wrapper import _convergence_warnings
 from . import splitters
 from .cv_policy import (
     policy_splitter,
@@ -235,12 +235,7 @@ def _report_search_warnings(
     caught: list[warnings.WarningMessage], log_callback: Callable[[str], None] | None
 ) -> None:
     """Summarize search convergence failures and re-emit unrelated warnings."""
-    convergence_count = 0
-    for w in caught:
-        if issubclass(w.category, ConvergenceWarning):
-            convergence_count += 1
-        else:
-            warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
+    convergence_count = sum(1 for _ in _convergence_warnings(caught))
     if convergence_count:
         conv_msg = (
             f"{convergence_count} candidate fit(s) during hyperparameter search did not "

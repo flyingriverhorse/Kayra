@@ -11,7 +11,6 @@ from collections.abc import Callable
 from typing import Any
 
 import numpy as np
-from sklearn.exceptions import ConvergenceWarning
 from sklearn.metrics import (
     accuracy_score,
     balanced_accuracy_score,
@@ -25,6 +24,7 @@ from ...engines.sklearn_bridge import SklearnBridge
 from .._class_weights import sample_weight_for_fit, split_class_weight_params
 from .._evaluation.thresholds import optimize_thresholds
 from ..base import BaseModelCalculator
+from ..sklearn_wrapper import _convergence_warnings
 from .params import instantiate_model
 from .schemas import TuningConfig, TuningResult
 
@@ -37,17 +37,14 @@ def _report_refit_warnings(
     log_callback: Callable[[str], None] | None,
 ) -> None:
     """Log convergence failures and re-emit all other final-refit warnings."""
-    for w in caught:
-        if issubclass(w.category, ConvergenceWarning):
-            conv_msg = (
-                f"Final refit of {model_cls.__name__} with the best params did not "
-                f"fully converge: {w.message}"
-            )
-            logger.warning(conv_msg)
-            if log_callback:
-                log_callback(conv_msg)
-        else:
-            warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
+    for w in _convergence_warnings(caught):
+        conv_msg = (
+            f"Final refit of {model_cls.__name__} with the best params did not "
+            f"fully converge: {w.message}"
+        )
+        logger.warning(conv_msg)
+        if log_callback:
+            log_callback(conv_msg)
 
 
 def refit_best_model(
