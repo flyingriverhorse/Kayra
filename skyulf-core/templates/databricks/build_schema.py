@@ -37,8 +37,7 @@ def _source_properties(source: Path) -> dict[str, Any]:
     for path in sorted(source.glob("*.json")):
         if path.name == "metadata.json":
             continue
-        fields = _read_object(path)
-        fields = _expand_topic(path.name, fields)
+        fields = _expand_topic(path.name, _read_object(path))
         duplicates = properties.keys() & fields.keys()
         if duplicates:
             raise ValueError(
@@ -240,9 +239,8 @@ def _weight_questions(properties: dict[str, Any]) -> dict[str, Any]:
     )
     for slot in range(1, 9):
         prefix = f"branch_{slot}_"
-        order = result[prefix + "task"]["order"] + 1
-        skip = result[prefix + "task"]["skip_prompt_if"]
-        result.update(_weight_controls(prefix, order, skip))
+        task = result[prefix + "task"]
+        result.update(_weight_controls(prefix, task["order"] + 1, task["skip_prompt_if"]))
     return result
 
 
@@ -506,14 +504,14 @@ def _format_schema(schema: dict[str, Any]) -> str:
     return "{\n" + ",\n".join(root_fields) + "\n}\n"
 
 
-def _competition_ensemble_slots(fields: dict[str, Any]) -> dict[str, Any]:
-    """Repeat the ensemble question group for the eight supported candidate slots."""
+def _expand_slots(payload: str, *, start: int, stride: int) -> dict[str, Any]:
+    """Expand SLOT in names, descriptions and rules for eight independently ordered groups."""
     result = {}
     for slot in range(1, 9):
-        group = json.loads(json.dumps(fields).replace("SLOT", str(slot)))
-        for name, field in group.items():
-            field["order"] += 73 + (slot - 1) * len(fields)
-            result[name] = field
+        group = json.loads(payload.replace("SLOT", str(slot)))
+        for field in group.values():
+            field["order"] += start + (slot - 1) * stride
+        result.update(group)
     return result
 
 
@@ -569,8 +567,8 @@ def _ensemble_questions(fields: dict[str, Any]) -> dict[str, Any]:
     if any(not name.startswith("competition_ensemble_SLOT_") for name in fields):
         raise ValueError("Ensemble question names must start with competition_ensemble_SLOT_.")
     fields = _ensemble_base_questions(fields)
-    result = _competition_ensemble_slots(fields)
     payload = json.dumps(fields)
+    result = _expand_slots(payload, start=73, stride=len(fields))
     single = payload.replace("competition_ensemble_SLOT_", "single_ensemble_")
     single = single.replace("Candidate SLOT ensemble", "Single model ensemble")
     single = single.replace('"model_competition"', '"single_model"')
@@ -596,13 +594,7 @@ def _branch_slots(fields: dict[str, Any], *, offset: int) -> dict[str, Any]:
         raise ValueError("Branch question names must start with branch_SLOT_.")
     if any(not 0 <= field["order"] < 150 for field in fields.values()):
         raise ValueError("Branch question local order must be below 150.")
-    result = {}
-    for slot in range(1, 9):
-        group = json.loads(json.dumps(fields).replace("SLOT", str(slot)))
-        for name, field in group.items():
-            field["order"] += 1001 + (slot - 1) * 300 + offset
-            result[name] = field
-    return result
+    return _expand_slots(json.dumps(fields), start=1001 + offset, stride=300)
 
 
 def _model_space_catalog(root: Path, *, check: bool) -> int:
