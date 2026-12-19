@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Any, Self
 
 from skyulf.profiling._drift_settings import (
+    MAX_MONITOR_BATCHES,
     MAX_MONITOR_BYTES,
     MAX_MONITOR_ROWS,
     merge_drift_settings,
@@ -53,7 +54,7 @@ class MonitorConfig:
     ``max_rows`` and ``max_bytes`` bound local (pandas) materialization. Their
     defaults are per-observation budgets, while MAX_MONITOR_* are safety ceilings.
     Spark readers keep observations distributed and do not apply these row/byte
-    caps; bounded metadata and training-reference preparation have separate limits.
+    caps. Both readers bound prediction history with ``max_batches``.
     """
 
     environment: str
@@ -89,6 +90,9 @@ class MonitorConfig:
         _validate_thresholds(self.thresholds)
         _apply_budget_overrides(self)
         _validate_budgets(self)
+        # Both readers scan Delta history. Validate the SDK field before overriding it.
+        if self.thresholds and "monitor_max_batches" in self.thresholds:
+            object.__setattr__(self, "max_batches", self.thresholds["monitor_max_batches"])
         _validate_model_set(self)
         _validate_performance_enrollment(self)
         _validate_execution(self)
@@ -204,7 +208,7 @@ def _validate_budgets(config: MonitorConfig) -> None:
     for name, maximum in (
         ("max_rows", MAX_MONITOR_ROWS),
         ("max_bytes", MAX_MONITOR_BYTES),
-        ("max_batches", 1000),
+        ("max_batches", MAX_MONITOR_BATCHES),
     ):
         value = getattr(config, name)
         if type(value) is not int or not 1 <= value <= maximum:

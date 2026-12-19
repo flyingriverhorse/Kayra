@@ -255,6 +255,7 @@ def test_json_limits_reach_enrollment_without_changing_spark_budgets(engine):
         "categorical_top_k": 20,
         "id_like_uniqueness": 0.75,
         "monitor_max_rows": 200_000,
+        "monitor_max_batches": 101,
         "monitor_max_bytes": 256 * 1024**2,
     }
     config = registration.build_monitor_enrollment_config(
@@ -265,6 +266,8 @@ def test_json_limits_reach_enrollment_without_changing_spark_budgets(engine):
         "1",
     )
     assert config.thresholds == overrides
+    assert config.max_batches == 101
+    assert type(config).from_dict(config.payload()) == config
     assert config.max_rows == (200_000 if engine == "local" else 10000)
     assert config.max_bytes == (256 * 1024**2 if engine == "local" else 64 * 1024**2)
 

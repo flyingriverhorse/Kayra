@@ -110,7 +110,7 @@ def test_window_counts_maintenance_before_filtering_receipts(monkeypatch):
     monkeypatch.setattr(sources, "history", history)
     ordered = history.return_value.where.return_value.select.return_value.orderBy.return_value
     rows = [{"version": i, "operation": "OPTIMIZE", "userMetadata": None} for i in range(101)]
-    ordered.limit.return_value.collect.side_effect = [rows[:100], rows, rows]
+    ordered.limit.return_value.collect.side_effect = [rows[:100], rows, rows, rows]
 
     spark = Mock()
     assert sources.window_receipts(spark, config, start, end) == {}
@@ -118,6 +118,9 @@ def test_window_counts_maintenance_before_filtering_receipts(monkeypatch):
     with pytest.raises(ValueError, match="exceeds max_batches"):
         sources.window_receipts(spark, config, start, end)
     assert sources.window_receipts(spark, replace(config, max_batches=101), start, end) == {}
+    ordered.limit.assert_called_with(102)
+    override = replace(config, thresholds={"monitor_max_batches": 101})
+    assert sources.window_receipts(spark, override, start, end) == {}
     ordered.limit.assert_called_with(102)
 
 
