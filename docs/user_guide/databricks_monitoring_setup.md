@@ -110,6 +110,17 @@ explains each of these objects in plain terms.
 One store serves all enrolled models; inventory, observations and action history
 are shared rather than recreated per model or score run.
 
+Project jobs verify each enrollment's identity before selecting models.
+If a row belongs to another project or environment and a control such as
+`enabled` disagrees with its saved configuration, the job logs a warning
+with the number of excluded rows. Check the central inventory and repair
+the affected enrollment. Its own project and central inventory reads
+continue to reject the inconsistency.
+
+A duplicate monitor ID, unreadable configuration or conflicting identity
+stops the read for every project. The inventory size limit applies to the
+entire store, including disabled models.
+
 Monitoring needs no reference tables. Each model's training
 run saved its source rows as an MLflow artifact (`lifecycle/data/source.parquet`;
 a model set saves `source_<branch>.parquet` on its parent run), and monitoring
