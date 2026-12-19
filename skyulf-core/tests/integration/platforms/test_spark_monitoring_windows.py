@@ -59,7 +59,7 @@ def test_revisit_writes_oldest_first_and_excludes_latest(monkeypatch):
     assert persist.call_count == 2
 
 
-def test_missing_reference_leaves_latest_failure_to_observer(monkeypatch):
+def test_missing_reference_leaves_latest_failure_to_observer(monkeypatch, caplog):
     """A missing cache must not abort before the current observer saves its failure."""
     monkeypatch.setattr(
         windows, "load_spark_monitoring_reference", Mock(side_effect=ValueError("missing cache"))
@@ -70,3 +70,8 @@ def test_missing_reference_leaves_latest_failure_to_observer(monkeypatch):
         None, "a.mon", [config()], datetime(2026, 10, 5, tzinfo=UTC)
     )
     persist.assert_not_called()
+    [warning] = [record for record in caplog.records if record.name == windows.__name__]
+    assert warning.levelname == "WARNING"
+    assert config().monitor_id in warning.message
+    assert "skipped 2" in warning.message and "ValueError" in warning.message
+    assert "missing cache" not in caplog.text

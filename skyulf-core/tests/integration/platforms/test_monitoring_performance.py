@@ -369,7 +369,9 @@ def test_failed_observation_retains_unavailable_policy_window(monkeypatch):
 
 @pytest.mark.parametrize("namespace", [None, "cat.monitoring"])
 @pytest.mark.parametrize("historical", [False, True])
-def test_failed_performance_read_retains_required_windows(monkeypatch, namespace, historical):
+def test_failed_performance_read_retains_required_windows(
+    monkeypatch, namespace, historical, caplog
+):
     """Missing setup and external read failures must retain the policy's actual window count."""
     from unittest.mock import Mock
 
@@ -400,3 +402,12 @@ def test_failed_performance_read_retains_required_windows(monkeypatch, namespace
     assert result["required_windows"] == 3 and result["consecutive_failures"] == 0
     assert result["window_end"] == (window_end or datetime(2026, 10, 4, tzinfo=UTC)).isoformat()
     assert read.call_count == int(namespace is not None)
+    logs = [record for record in caplog.records if record.name == monitoring_performance.__name__]
+    if historical:
+        assert not logs
+    else:
+        [warning] = logs
+        assert warning.levelname == "WARNING"
+        assert config.monitor_id in warning.message
+        assert result["window_end"] in warning.message and "ValueError" in warning.message
+    assert "unreadable snapshot" not in caplog.text

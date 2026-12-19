@@ -1,6 +1,7 @@
 """Measure independent, mature performance windows against a pinned model baseline."""
 
 import json
+import logging
 from datetime import UTC, datetime
 from typing import Any
 
@@ -292,6 +293,13 @@ def observe_performance_safely(
         if window_end is not None:
             start, end = selected_performance_window(now, policy, window_end)
             result.update(window_start=start.isoformat(), window_end=end.isoformat())
+        else:
+            logging.getLogger(__name__).warning(
+                "Performance unavailable for monitor %s for window ending %s (%s).",
+                config.monitor_id,
+                result["window_end"],
+                type(error).__name__,
+            )
         return result
 
 
