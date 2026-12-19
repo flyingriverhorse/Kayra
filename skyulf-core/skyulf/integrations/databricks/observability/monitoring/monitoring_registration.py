@@ -1,5 +1,6 @@
 """Register each model project's actual scored version in the shared Delta inventory."""
 
+import json
 from typing import Any
 
 from ...scoring.shared.prediction_output import scoring_target
@@ -218,13 +219,13 @@ def publish_monitoring_request(dbutils: Any, payload: dict[str, Any]) -> None:
         if "configs" in registration
         else {"config": registration["config"]}
     )
-    dbutils.jobs.taskValues.set(
-        key="monitoring_request",
-        value={
-            "namespace": registration["inventory_table"].rsplit(".", 1)[0],
-            **bindings,
-            "commit_version": result.get("commit_version"),
-            "noop": result.get("noop", False) or empty_checkpoint,
-            "has_saved_batch": bool(manifest) and not empty_checkpoint,
-        },
-    )
+    request = {
+        "namespace": registration["inventory_table"].rsplit(".", 1)[0],
+        **bindings,
+        "commit_version": result.get("commit_version"),
+        "noop": result.get("noop", False) or empty_checkpoint,
+        "has_saved_batch": bool(manifest) and not empty_checkpoint,
+    }
+    if len(json.dumps(request, allow_nan=False).encode()) > 48 * 1024:
+        raise ValueError("Monitoring request exceeds the 48 KiB task-value limit.")
+    dbutils.jobs.taskValues.set(key="monitoring_request", value=request)

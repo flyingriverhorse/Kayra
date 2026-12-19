@@ -7,6 +7,50 @@ import pytest
 from test_monitoring_config import performance_policy
 
 
+@pytest.mark.parametrize("multiple", [False, True])
+def test_monitoring_request_checks_serialized_task_value_size(multiple):
+    """Count escaped Unicode and the entire request, excluding unrelated scoring history."""
+    from skyulf.integrations.databricks.observability.monitoring.monitoring_registration import (
+        publish_monitoring_request,
+    )
+
+    dbutils = Mock()
+    config = {"project": "Prüfung"}
+    binding = {"configs": [{}, config]} if multiple else {"config": config}
+    payload = {
+        "monitoring": {"inventory_table": "ops.test.model_inventory", **binding},
+        "result": {"manifest": {"set_history": "x" * 50000}},
+    }
+    expected = {
+        "namespace": "ops.test",
+        **binding,
+        "commit_version": None,
+        "noop": False,
+        "has_saved_batch": True,
+    }
+    config["project"] += "x" * (48 * 1024 - len(json.dumps(expected).encode()))
+    publish_monitoring_request(dbutils, payload)
+    dbutils.jobs.taskValues.set.assert_called_once_with(key="monitoring_request", value=expected)
+    dbutils.jobs.taskValues.set.reset_mock()
+    config["project"] += "x"
+    with pytest.raises(ValueError, match="48 KiB"):
+        publish_monitoring_request(dbutils, payload)
+    dbutils.jobs.taskValues.set.assert_not_called()
+
+
+def test_monitoring_request_rejects_nonfinite_values():
+    """Invalid monitoring JSON must not be handed to the task service."""
+    from skyulf.integrations.databricks.observability.monitoring.monitoring_registration import (
+        publish_monitoring_request,
+    )
+
+    dbutils = Mock()
+    registration = {"inventory_table": "ops.test.model_inventory", "config": {"x": float("nan")}}
+    with pytest.raises(ValueError, match="JSON"):
+        publish_monitoring_request(dbutils, {"monitoring": registration})
+    dbutils.jobs.taskValues.set.assert_not_called()
+
+
 @pytest.mark.parametrize(
     ("count", "scoring_noop", "expected_noop", "saved_batch"),
     [
