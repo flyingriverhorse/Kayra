@@ -34,9 +34,8 @@ from .....preprocessing.split import DataSplitter
 from .....registry import NodeRegistry
 from ....mlflow.lifecycle.validation import (
     ModelComparisonReport,
+    _comparison_evidence,
     compare_registered_pipeline_models,
-    comparison_digest,
-    comparison_payload,
     quality_gate_results,
     validate_coverage_policy,
     validate_quality_policy,
@@ -1541,9 +1540,9 @@ def compare_candidate(
         report = replace(
             report, holdout_reference=save_holdout_reference(run, native_holdout, spec, report)
         )
-    run.client.log_dict(run.run_id, comparison_payload(report), "candidate_comparison.json")
+    payload, comparison_sha256 = _comparison_evidence(report)
+    run.client.log_dict(run.run_id, payload, "candidate_comparison.json")
     run.client.log_dict(run.run_id, {"gates": quality_gate_results(report)}, "quality_gates.json")
-    comparison_sha256 = comparison_digest(report)
     return CandidateResult(
         run_id=run.run_id,
         model_name=model_name,

@@ -231,9 +231,14 @@ def comparison_payload(report: ModelComparisonReport) -> dict[str, Any]:
 
 def comparison_digest(report: ModelComparisonReport) -> str:
     """Hash the same canonical comparison for training, approval and registry events."""
-    return hashlib.sha256(
-        json.dumps(comparison_payload(report), sort_keys=True, allow_nan=False).encode()
-    ).hexdigest()
+    return _comparison_evidence(report)[1]
+
+
+def _comparison_evidence(report: ModelComparisonReport) -> tuple[dict[str, Any], str]:
+    """Validate the exact comparison payload before it is logged as evidence."""
+    payload = comparison_payload(report)
+    encoded = json.dumps(payload, sort_keys=True, allow_nan=False).encode()
+    return payload, hashlib.sha256(encoded).hexdigest()
 
 
 def _validate_model_reference(reference: ResolvedModel) -> None:

@@ -1,10 +1,11 @@
 """Label-aware local candidate training from pinned Databricks snapshots."""
 
 import json
+import math
 import subprocess
 import sys
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -290,6 +291,76 @@ def test_invalid_comparison_request_fails_before_mlflow_publication(monkeypatch,
             metric="heldout_not_a_metric",
             min_improvement=0,
         )
+
+
+@pytest.mark.parametrize("secondary", [0.8, float("nan"), float("inf"), -float("inf")])
+def test_candidate_validates_comparison_once_before_logging(monkeypatch, secondary):
+    """Invalid secondary metrics must not leave partial comparison evidence in MLflow."""
+    from skyulf.integrations.mlflow.lifecycle import validation
+
+    run = MagicMock(run_id="run")
+    candidate = MagicMock(version="2", digest="a" * 64)
+    spec = _spec()
+    report = validation.ModelComparisonReport(
+        dataset_id=spec.dataset_id,
+        row_count=2,
+        code_version="test",
+        model_name="workspace.test.model",
+        candidate_version=candidate.version,
+        candidate_digest=candidate.digest,
+        champion_version=None,
+        champion_digest=None,
+        metric="heldout_rmse",
+        metric_direction="minimize",
+        min_improvement=0,
+        quality_threshold=None,
+        candidate_metrics={"heldout_rmse": 0.1, "heldout_r2": secondary},
+        champion_metrics=None,
+        improvement=None,
+        eligible=True,
+        reason="no_champion",
+    )
+    monkeypatch.setattr(
+        retraining, "compare_registered_pipeline_models", MagicMock(return_value=report)
+    )
+    serialize = MagicMock(wraps=asdict)
+    monkeypatch.setattr(validation, "asdict", serialize)
+
+    def compare():
+        """Exercise the real logging boundary with a synthetic comparison."""
+        return retraining.compare_candidate(
+            candidate,
+            None,
+            _frame(),
+            run=run,
+            spec=spec,
+            model_name=report.model_name,
+            metric=report.metric,
+            min_improvement=0,
+            quality_threshold=None,
+            tracking_uri="file:unused",
+            registry_uri="file:unused",
+            engine="pandas",
+            training_rows=2,
+            holdout_rows=2,
+            unavailable=0,
+        )
+
+    if not math.isfinite(secondary):
+        with pytest.raises(ValueError, match="Out of range float"):
+            compare()
+        run.client.log_dict.assert_not_called()
+        return
+    result = compare()
+    serialize.assert_called_once_with(report)
+    comparison, gates = run.client.log_dict.call_args_list
+    assert comparison.args == ("run", comparison_payload(report), "candidate_comparison.json")
+    assert gates.args == (
+        "run",
+        {"gates": validation.quality_gate_results(report)},
+        "quality_gates.json",
+    )
+    assert result.comparison_sha256 == validation.comparison_digest(report)
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
