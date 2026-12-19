@@ -57,13 +57,44 @@ def test_shuffle_split_matches_training_and_first_holdout(seed):
         cv_type="shuffle_split", cv_folds=3, cv_shuffle=False, cv_random_state=seed
     )
     training = _build_splitter("shuffle_split", 3, "classification", False, seed)
-    tuning = splitters.build_shuffle_split_cv(config)
+    tuning = splitters.select_cv_by_type(config, "classification")
     holdout = splitters.build_holdout_cv(config)
     X = np.arange(23)
     expected = [rows.tolist() for _, rows in training.split(X)]
     assert len(expected) == 3 and all(len(rows) == 5 for rows in expected)
     assert [rows.tolist() for _, rows in tuning.split(X)] == expected
+    repeated = splitters.build_shuffle_split_cv(config)
+    assert [rows.tolist() for _, rows in repeated.split(X)] == expected
     assert [rows.tolist() for _, rows in holdout.split(X)] == expected[:1]
+
+
+def test_standard_time_split_ignores_shuffle_but_policy_rejects_it():
+    """Ordinary time folds accept the default shuffle flag without reordering input."""
+    config = TuningConfig(cv_type="time_series_split", cv_folds=3, cv_shuffle=True)
+    training = _build_splitter(config.cv_type, config.cv_folds, "regression")
+    tuning = splitters.select_cv_by_type(config, "regression")
+    X = np.arange(12)
+    for splitter in (training, tuning):
+        assert [test.tolist() for _, test in splitter.split(X)] == [
+            [3, 4, 5],
+            [6, 7, 8],
+            [9, 10, 11],
+        ]
+    with pytest.raises(ValueError, match="Temporal CV requires cv_shuffle=false"):
+        cv_policy.policy_splitter(config, "regression", X, {"times": X})
+
+
+def test_stratified_regression_fallback_is_specific_to_ordinary_cv(caplog):
+    """Only training warns on fallback and explicit policies still reject this combination."""
+    config = TuningConfig(cv_type="stratified_k_fold", cv_folds=3, cv_shuffle=False)
+    training = _build_splitter(config.cv_type, config.cv_folds, "regression", shuffle=False)
+    tuning = splitters.select_cv_by_type(config, "regression")
+    assert sum("falling back to plain KFold" in msg for msg in caplog.messages) == 1
+    X = np.arange(12)
+    for splitter in (training, tuning):
+        assert [test.tolist() for _, test in splitter.split(X)] == X.reshape(3, 4).tolist()
+    with pytest.raises(ValueError, match="Stratified CV requires classification"):
+        cv_policy.policy_splitter(config, "regression", X, {})
 
 
 @pytest.mark.parametrize("method", ["k_fold", "stratified_k_fold"])

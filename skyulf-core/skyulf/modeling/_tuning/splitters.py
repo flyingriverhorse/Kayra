@@ -115,32 +115,30 @@ def build_kfold(
     return cls(n_splits=n_splits, shuffle=shuffle, random_state=random_state if shuffle else None)
 
 
-def select_cv_by_type(config: TuningConfig, problem_type: str) -> Any:
-    """Picks a CV splitter from ``config``, based on ``cv_enabled``/``cv_type``.
-
-    Choices are holdout, nested CV inner folds, time series, shuffle,
-    stratified, or plain K-fold.
-    """
-    if not config.cv_enabled:
-        # Single split validation (20% holdout)
-        return build_holdout_cv(config)
-
-    if config.cv_type == "nested_cv":
-        # Capability callers inspect the inner splitter. Actual nested
-        # execution owns both levels in nested.run_nested_search.
-        return build_nested_inner_cv(config, problem_type)
-
-    if config.cv_type == "time_series_split":
-        return TimeSeriesSplit(n_splits=config.cv_folds)
-
-    if config.cv_type == "shuffle_split":
-        return build_shuffle_split_cv(config)
-
+def build_standard_splitter(
+    method: str, folds: int, problem_type: str, shuffle: bool, seed: int | None
+) -> Any:
+    """Share ordinary training and tuning folds without applying explicit policy rules."""
+    if method == "time_series_split":
+        return TimeSeriesSplit(n_splits=folds)
+    if method == "shuffle_split":
+        return build_shuffle_split(folds, seed)
     return build_kfold(
-        config.cv_folds,
-        config.cv_shuffle,
-        config.cv_random_state,
-        stratified=config.cv_type == "stratified_k_fold" and problem_type == "classification",
+        folds,
+        shuffle,
+        seed,
+        stratified=method == "stratified_k_fold" and problem_type == "classification",
+    )
+
+
+def select_cv_by_type(config: TuningConfig, problem_type: str) -> Any:
+    """Expose the inner splitter for nested capability checks, otherwise use ordinary folds."""
+    if not config.cv_enabled:
+        return build_holdout_cv(config)
+    if config.cv_type == "nested_cv":
+        return build_nested_inner_cv(config, problem_type)
+    return build_standard_splitter(
+        config.cv_type, config.cv_folds, problem_type, config.cv_shuffle, config.cv_random_state
     )
 
 

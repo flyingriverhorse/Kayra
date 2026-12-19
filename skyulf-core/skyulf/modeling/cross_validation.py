@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 import pandas as pd
 import polars as pl
-from sklearn.model_selection import TimeSeriesSplit
 
 from ..data.coverage import transform_evaluation
 from ..engines import EngineName, SkyulfDataFrame, get_engine
@@ -496,18 +495,6 @@ def _sort_by_time(
     return (X, y, positions) if return_positions else (X, y)
 
 
-def _log_splitter_fallback(cv_type: str, problem_type: str, logger: Any) -> None:
-    """Logs a warning when falling back to plain KFold for an unsupported/mismatched cv_type."""
-    if cv_type == "stratified_k_fold":
-        logger.warning(
-            "stratified_k_fold requested for problem_type='%s' (not classification); "
-            "falling back to plain KFold.",
-            problem_type,
-        )
-    elif cv_type not in ("k_fold", "time_series_split", "shuffle_split", "stratified_k_fold"):
-        logger.warning("Unknown cv_type '%s'; falling back to plain KFold.", cv_type)
-
-
 def _build_splitter(
     cv_type: str,
     n_folds: int,
@@ -515,22 +502,18 @@ def _build_splitter(
     shuffle: bool = True,
     random_state: int = DEFAULT_RANDOM_STATE,
 ) -> Any:
-    """Build a sklearn CV splitter from cv_type string."""
-    if cv_type == "time_series_split":
-        return TimeSeriesSplit(n_splits=n_folds)
+    """Preserve the training warnings before selecting the shared splitter."""
+    from ._tuning.splitters import build_standard_splitter  # noqa: PLC0415 - tuning import cycle
 
-    from ._tuning.splitters import (  # noqa: PLC0415 - avoid tuning import cycle
-        build_kfold,
-        build_shuffle_split,
-    )
-
-    if cv_type == "shuffle_split":
-        return build_shuffle_split(n_folds, random_state)
-
-    stratified = cv_type == "stratified_k_fold" and problem_type == "classification"
-    if not stratified:
-        _log_splitter_fallback(cv_type, problem_type, logger)
-    return build_kfold(n_folds, shuffle, random_state, stratified=stratified)
+    if cv_type == "stratified_k_fold" and problem_type != "classification":
+        logger.warning(
+            "stratified_k_fold requested for problem_type='%s' (not classification); "
+            "falling back to plain KFold.",
+            problem_type,
+        )
+    elif cv_type not in ("k_fold", "time_series_split", "shuffle_split", "stratified_k_fold"):
+        logger.warning("Unknown cv_type '%s'; falling back to plain KFold.", cv_type)
+    return build_standard_splitter(cv_type, n_folds, problem_type, shuffle, random_state)
 
 
 def _build_kfold_splitter(
