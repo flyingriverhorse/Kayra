@@ -23,19 +23,19 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 import pandas as pd
 from sklearn.pipeline import Pipeline
-
-from .._cv_weights import fit_preprocessor
-
-try:
-    from sklearn.utils import get_tags
-except ImportError:  # sklearn 1.4/1.5 remain supported by the standalone package.
-    get_tags = None
+from sklearn.utils import get_tags
 
 from ..._validation import raise_invalid_choice
 from ...engines import SkyulfDataFrame
 from ...engines.sklearn_bridge import SklearnBridge
 from .._class_weights import constructor_accepts_class_weight, split_class_weight_params
-from .._cv_weights import preflight_weights, prepare_weights, search_weights, weight_kwargs
+from .._cv_weights import (
+    fit_preprocessor,
+    preflight_weights,
+    prepare_weights,
+    search_weights,
+    weight_kwargs,
+)
 from .._evaluation.thresholds import apply_thresholds
 from .._sample_weights import SampleWeightError
 from ..base import BaseModelApplier, BaseModelCalculator
@@ -93,15 +93,7 @@ def __getattr__(name: str) -> Any:
     Reads the live module global so tests that replace this module's
     ``_optuna_state`` binding see their replacement through the views.
     """
-    if name == "HAS_OPTUNA":
-        return _optuna_state.has_optuna
-    if name == "OptunaSearchCV":
-        return _optuna_state.search_cv
-    if name == "optuna":
-        return _optuna_state.optuna_module
-    if name == "_optuna_load_attempted":
-        return _optuna_state.attempted
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return _optuna_state.legacy_attribute(__name__, name)
 
 
 def _is_raw_validation_array(
@@ -138,10 +130,8 @@ def _align_time_series_validation(
 
 
 def _estimator_allows_nan(estimator: Any) -> bool:
-    """Read estimator capabilities across the supported sklearn tag API versions."""
-    if get_tags is not None:
-        return get_tags(estimator).input_tags.allow_nan
-    return bool(estimator._get_tags()["allow_nan"])
+    """Read native missing-value support from the configured estimator."""
+    return get_tags(estimator).input_tags.allow_nan
 
 
 def _prepare_time_series_data(
