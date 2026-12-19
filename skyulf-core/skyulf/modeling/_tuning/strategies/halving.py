@@ -108,35 +108,23 @@ def build_halving_searcher(
 
     _log_search_start(config, space, factor, resource, min_resources, max_resources, log_callback)
 
+    options: dict[str, Any] = {
+        "estimator": base_estimator,
+        "scoring": scoring,
+        "cv": cv,
+        "n_jobs": config.n_jobs,
+        "random_state": config.random_state,
+        "refit": False,
+        "error_score": np.nan,
+        "factor": factor,
+        "resource": resource,
+        "min_resources": min_resources,
+        "max_resources": max_resources,
+    }
     if config.strategy == "halving_grid":
-        return _CoverageHalvingGridSearchCV(
-            estimator=base_estimator,
-            param_grid=clean_search_space(config.search_space),
-            scoring=scoring,
-            cv=cv,
-            n_jobs=config.n_jobs,
-            random_state=config.random_state,
-            refit=False,
-            error_score=np.nan,
-            factor=factor,
-            resource=resource,
-            min_resources=min_resources,
-            max_resources=max_resources,
-        )
+        return _CoverageHalvingGridSearchCV(param_grid=space, **options)
     return _CoverageHalvingRandomSearchCV(
-        estimator=base_estimator,
-        param_distributions=clean_search_space(config.search_space),
-        n_candidates=config.n_trials,
-        scoring=scoring,
-        cv=cv,
-        n_jobs=config.n_jobs,
-        random_state=config.random_state,
-        refit=False,
-        error_score=np.nan,
-        factor=factor,
-        resource=resource,
-        min_resources=min_resources,
-        max_resources=max_resources,
+        param_distributions=space, n_candidates=config.n_trials, **options
     )
 
 
