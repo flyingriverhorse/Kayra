@@ -303,9 +303,16 @@ def notebook_output(
     display_html: Callable[[str], Any] | None,
     exit_notebook: bool,
     explanation_tracking_uri: str | None = None,
+    task_values: dict[str, Any] | None = None,
+    serving_handoff: tuple[dict | None, dict[str, str]] | None = None,
 ) -> str:
-    """Publish readable and machine output without retrying completed side effects."""
+    """Validate the machine result before releasing task values or a serving handoff."""
     output = json.dumps(payload, default=str, allow_nan=False)
+    if task_values:
+        for key, value in task_values.items():
+            dbutils.jobs.taskValues.set(key=key, value=value)
+    if serving_handoff is not None:
+        publish_serving_handoff(dbutils, *serving_handoff)
     if display_html is not None:
         try:
             display_html(render(payload))
@@ -521,28 +528,30 @@ def run_lifecycle_notebook(
         task_states=task_states,
         **options,
     )
-    dbutils.jobs.taskValues.set(
-        key="reference_json", value=json.dumps(outcome.reference, sort_keys=True)
-    )
+    task_values: dict[str, Any] = {
+        "reference_json": json.dumps(outcome.reference, sort_keys=True, allow_nan=False)
+    }
+    serving_handoff = None
     if phase == "initialize":
-        dbutils.jobs.taskValues.set(key="tracking_uri", value=options["tracking_uri"])
-        dbutils.jobs.taskValues.set(
-            key="training_requested", value=outcome.output["training_requested"]
-        )
+        task_values["tracking_uri"] = options["tracking_uri"]
+        task_values["training_requested"] = outcome.output["training_requested"]
     if phase == "complete":
-        dbutils.jobs.taskValues.set(key="score_requested", value=outcome.output["score_requested"])
+        task_values["score_requested"] = outcome.output["score_requested"]
         completed = outcome.output["result"]
-        publish_serving_handoff(dbutils, completed.get("alias_change", completed), values)
+        serving_handoff = (completed.get("alias_change", completed), values)
     render = _lifecycle_notebook_renderer(
         phase,
         outcome,
         options["tracking_uri"],
         separate_shap,
         workspace_host=values.get("workspace_host", ""),
+        bundle_target=values.get("bundle_target", ""),
     )
     return notebook_output(
         outcome.output,
         dbutils,
+        task_values=task_values,
+        serving_handoff=serving_handoff,
         render=render,
         display_html=display_html,
         exit_notebook=exit_notebook,
@@ -557,7 +566,13 @@ def run_lifecycle_notebook(
 
 
 def _lifecycle_notebook_renderer(
-    phase: str, outcome: Any, tracking_uri: str, separate_shap: bool, *, workspace_host: str = ""
+    phase: str,
+    outcome: Any,
+    tracking_uri: str,
+    separate_shap: bool,
+    *,
+    workspace_host: str = "",
+    bundle_target: str = "",
 ) -> Callable:
     """Keep training settings visible when SHAP is displayed by a separate task."""
     if phase == "complete":
@@ -571,6 +586,7 @@ def _lifecycle_notebook_renderer(
                 tracking_uri=tracking_uri,
                 run_id=outcome.reference.get("run_id", ""),
                 workspace_host=workspace_host,
+                bundle_target=bundle_target,
                 render=render_bundle_output,
             )
         return render_bundle_output
@@ -673,10 +689,10 @@ def _run_legacy_lifecycle_notebook(
             artifact_path=Path(directory) / "artifact",
         )
     payload = asdict(outcome)
-    dbutils.jobs.taskValues.set(key="score_requested", value=outcome.score_requested)
     return notebook_output(
         payload,
         dbutils,
+        task_values={"score_requested": outcome.score_requested},
         render=render_bundle_output,
         display_html=display_html,
         exit_notebook=exit_notebook,

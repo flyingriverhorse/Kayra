@@ -419,6 +419,9 @@ resources:
               <<: *lifecycle_parameters
               decision_result_state: '{{"{{tasks.model_decision.result_state}}"}}'
               workspace_host: ${workspace.host}
+{{- if eq .prediction_delivery "batch"}}
+              bundle_target: ${bundle.target}
+{{- end}}
 {{end}}
 {{- if ne .prediction_delivery "batch"}}
         - task_key: serving_requested
