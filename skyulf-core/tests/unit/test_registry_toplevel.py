@@ -2,9 +2,12 @@
 
 import logging
 
+import numpy as np
+import pandas as pd
 import pytest
 
 from skyulf.core.meta.decorators import node_meta
+from skyulf.pipeline import SkyulfPipeline
 from skyulf.registry import NodeRegistry
 
 
@@ -111,6 +114,38 @@ def test_split_alias_warns_and_canonical_splitter_does_not(recwarn):
     assert alias_calculator is canonical_calculator
     assert alias_applier is canonical_applier
     assert not recwarn
+
+
+@pytest.mark.filterwarnings("ignore:.*Split.*:DeprecationWarning")
+@pytest.mark.parametrize("generation", ["FeatureMath", "FeatureGenerationNode"])
+def test_pipeline_restores_legacy_transformer_names(tmp_path, generation):
+    """Saved projects must replay their original split and feature recipes without renaming."""
+    data = pd.DataFrame({"x": np.arange(20.0), "z": np.arange(20.0) % 3})
+    data["target"] = (data["x"] + data["z"]) ** 2
+    steps = [
+        {"name": "split", "transformer": "Split", "params": {"random_state": 42, "test_size": 0.2}},
+        {
+            "name": "generate",
+            "transformer": generation,
+            "params": {
+                "operations": [
+                    {"method": "add", "input_columns": ["x", "z"], "output_column": "sum"}
+                ]
+            },
+        },
+        {"name": "poly", "transformer": "PolynomialFeaturesNode", "params": {"columns": ["sum"]}},
+    ]
+    pipeline = SkyulfPipeline({"preprocessing": steps, "modeling": {"type": "linear_regression"}})
+    pipeline.fit(data, target_column="target")
+    path = tmp_path / "legacy"
+    pipeline.save(path)
+    restored = SkyulfPipeline.load(path)
+    assert [step["transformer"] for step in restored.config["preprocessing"]] == [
+        "Split",
+        generation,
+        "PolynomialFeaturesNode",
+    ]
+    np.testing.assert_allclose(restored.predict(data[["x", "z"]]), data["target"], atol=1e-10)
 
 
 def test_get_all_metadata_returns_snapshot_not_live_reference():
