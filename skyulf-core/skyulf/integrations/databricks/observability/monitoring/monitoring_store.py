@@ -1,13 +1,21 @@
 """Owned Delta inventory and immutable observation history for shared dashboards."""
 
 import json
+import logging
 import time
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
 from ...shared._contracts import table_name
-from .monitoring_config import MonitorConfig, json_digest, qualified_name, store_namespace
+from .monitoring_config import (
+    MonitorConfig,
+    _unique_json_object,
+    json_digest,
+    qualified_name,
+    store_namespace,
+    validate_monitor_scope,
+)
 from .monitoring_dashboard_views import (
     FULL_OBSERVATION,
     complete_observations_query,
@@ -384,7 +392,26 @@ def store_initialized(spark: Any, namespace: str) -> bool:
 
 
 def load_enrolled_models(spark: Any, namespace: str, *, max_models: int = 10000) -> list[dict]:
-    """Read one bounded inventory snapshot without rewriting concurrent producer changes."""
+    """Read the entire bounded snapshot strictly, including disabled enrollments."""
+    return [config.payload() for config in _read_inventory(spark, namespace, max_models)]
+
+
+def load_project_monitors(
+    spark: Any, namespace: str, environment: str, project: str, *, max_models: int = 10000
+) -> list[MonitorConfig]:
+    """Isolate unrelated control errors only after verifying the complete monitor identity.
+
+    Unreadable policies, ambiguous routing and duplicate IDs still block every project.
+    A mismatched control for a proven foreign identity is counted and never returned.
+    """
+    validate_monitor_scope(environment, project)
+    return _read_inventory(spark, namespace, max_models, (environment, project))
+
+
+def _read_inventory(
+    spark: Any, namespace: str, max_models: int, scope: tuple[str, str] | None = None
+) -> list[MonitorConfig]:
+    """Read an owned and bounded inventory snapshot."""
     name = qualified_name(f"{namespace}.model_inventory")
     if type(max_models) is not int or not 1 <= max_models <= 100000:
         raise ValueError("Inventory model limit must be between 1 and 100000.")
@@ -393,26 +420,53 @@ def load_enrolled_models(spark: Any, namespace: str, *, max_models: int = 10000)
     rows = spark.table(name).select("*").limit(max_models + 1).collect()
     if len(rows) > max_models:
         raise ValueError("Monitoring inventory exceeds the configured model limit.")
+    return _select_inventory(rows, scope)
+
+
+def _select_inventory(rows: list, scope: tuple[str, str] | None) -> list[MonitorConfig]:
+    """Enforce uniqueness even for excluded rows and warn once per snapshot."""
     configs = []
     seen = set()
+    skipped = 0
     for row in rows:
-        config = _inventory_config(row)
-        if config.monitor_id in seen:
+        config = _inventory_config(row, scope)
+        if row["monitor_id"] in seen:
             raise ValueError("Monitoring inventory integrity check failed.")
-        seen.add(config.monitor_id)
-        configs.append(config.payload())
+        seen.add(row["monitor_id"])
+        if config is None:
+            skipped += 1
+        elif scope is None or (config.environment, config.project) == scope:
+            configs.append(config)
+    if skipped:
+        logging.getLogger(__name__).warning(
+            "Excluded %d inconsistent foreign monitoring rows. Check the central inventory.",
+            skipped,
+        )
     return configs
 
 
-def _inventory_config(row: Any) -> MonitorConfig:
-    """Reject inconsistent controls so the runner and dashboard cannot disagree."""
-    payload = json.loads(row["config_json"])
+def _inventory_config(row: Any, scope: tuple[str, str] | None = None) -> MonitorConfig | None:
+    """Reject inconsistent controls unless a verified identity excludes this enrollment."""
+    payload = json.loads(
+        row["config_json"],
+        object_pairs_hook=lambda pairs: _unique_json_object(
+            pairs, message="Duplicate monitoring inventory JSON key."
+        ),
+    )
     if "_activation_started_ms" in payload:
         validate_activation_order(payload.pop("_activation_started_ms"))
     config = MonitorConfig.from_dict(payload)
     expected = inventory_row(config, datetime.now(UTC))
     checked = set(expected) - {"updated_at", "config_json"}
-    if any(row[key] != expected[key] for key in checked):
+    mismatches = {key for key in checked if row[key] != expected[key]}
+    if mismatches:
+        controls = {"config_digest", "enabled", "expected_interval_hours"}
+        if (
+            scope is not None
+            and (config.environment, config.project) != scope
+            and mismatches <= controls
+        ):
+            return None
         raise ValueError("Monitoring inventory integrity check failed.")
     return config
 

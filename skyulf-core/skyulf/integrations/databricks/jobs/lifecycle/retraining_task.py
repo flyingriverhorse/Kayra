@@ -16,7 +16,7 @@ from ...observability.monitoring.monitoring_config import (
 )
 from ...observability.monitoring.monitoring_output import load_observation
 from ...observability.monitoring.monitoring_registration import monitoring_destination
-from ...observability.monitoring.monitoring_store import load_enrolled_models
+from ...observability.monitoring.monitoring_store import load_project_monitors
 from ..shared.job_output import output_table
 from ..shared.job_runtime import read_notebook_config
 
@@ -172,13 +172,10 @@ def _training_workflows(values: dict[str, str]) -> dict[str, dict]:
 
 def _current_configs(spark: Any, namespace: str, values: dict[str, str]) -> dict:
     """Keep independent repositories and environments outside this job's ownership."""
-    configs = [MonitorConfig.from_dict(item) for item in load_enrolled_models(spark, namespace)]
-    return {
-        item.monitor_id: item
-        for item in configs
-        if (item.environment, item.project)
-        == (values["monitoring_environment"], values["monitoring_project"])
-    }
+    configs = load_project_monitors(
+        spark, namespace, values["monitoring_environment"], values["monitoring_project"]
+    )
+    return {item.monitor_id: item for item in configs}
 
 
 def _candidate(

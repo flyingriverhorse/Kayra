@@ -98,7 +98,9 @@ def delivery(monkeypatch):
     monkeypatch.setattr(serving_registration, "enroll_monitor", enroll)
     monkeypatch.setattr(monitoring_store, "enroll_monitor", enroll)
     monkeypatch.setattr(
-        monitoring_store, "load_enrolled_models", lambda *args: list(inventory.values())
+        monitoring_store,
+        "load_project_monitors",
+        lambda *args: [MonitorConfig.from_dict(item) for item in inventory.values()],
     )
     registry = Mock()
     registry.get_model_version_by_alias.return_value.version = "2"
@@ -167,7 +169,7 @@ def test_target_monitoring_disabled_skips_all_monitor_work(delivery, monkeypatch
         (reference_mutations, "notebook_reference_holder"),
         (reference_mutations, "prepare_reference_mutations"),
         (serving_registration, "enroll_serving_configs"),
-        (monitoring_store, "load_enrolled_models"),
+        (monitoring_store, "load_project_monitors"),
     ):
         monkeypatch.setattr(module, name, blocked)
     result = _run(delivery, monitoring_values=values)

@@ -160,9 +160,7 @@ def test_scheduled_project_selects_batch_and_serving(monkeypatch):
         )
     )
     online = MonitorConfig.from_dict(_config())
-    monkeypatch.setattr(
-        job, "load_enrolled_models", lambda spark, namespace: [batch.payload(), online.payload()]
-    )
+    monkeypatch.setattr(job, "load_project_monitors", lambda *args: [batch, online])
     selected = job.project_configs(object(), "ops.monitoring", _values([]))
     assert [item.monitor_id for item in selected] == [batch.monitor_id, online.monitor_id]
 

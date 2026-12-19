@@ -15,7 +15,7 @@ from ...observability.monitoring.monitoring_registration import monitoring_desti
 from ...observability.monitoring.monitoring_sources import observation_window
 from ...observability.monitoring.monitoring_store import (
     ensure_monitoring_store,
-    load_enrolled_models,
+    load_project_monitors,
 )
 from ...observability.monitoring.serving.serving_registration import (
     enroll_serving_configs,
@@ -54,17 +54,10 @@ def dispatch_monitoring_job(request: dict, values: dict, *, workspace: Any = Non
 
 def project_configs(spark: Any, namespace: str, values: dict) -> list[MonitorConfig]:
     """Select the project's current active Spark enrollments without resolving new aliases."""
-    configs = [MonitorConfig.from_dict(item) for item in load_enrolled_models(spark, namespace)]
-    return [
-        config
-        for config in configs
-        if (
-            config.environment == values["monitoring_environment"]
-            and config.project == values["monitoring_project"]
-            and config.enabled
-            and config.execution_engine == "spark"
-        )
-    ]
+    configs = load_project_monitors(
+        spark, namespace, values["monitoring_environment"], values["monitoring_project"]
+    )
+    return [config for config in configs if config.enabled and config.execution_engine == "spark"]
 
 
 def prepare_project_references(

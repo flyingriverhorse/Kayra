@@ -34,6 +34,13 @@ def store_namespace(catalog: str, schema: str) -> str:
     return f"{catalog}.{schema}"
 
 
+def validate_monitor_scope(environment: str, project: str) -> None:
+    """Require the same unambiguous routing keys for inventory reads and enrollments."""
+    for value in (environment, project):
+        if type(value) is not str or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", value):
+            raise ValueError("Monitoring environment/project must be bounded identifiers.")
+
+
 def json_digest(value: Any) -> str:
     """Fingerprint finite configuration and evidence without process-specific values."""
     return finite_json_digest(value)
@@ -74,9 +81,7 @@ class MonitorConfig:
 
     def __post_init__(self) -> None:
         """Reject ambiguous or unbounded work before registry and Spark access."""
-        for value in (self.environment, self.project):
-            if type(value) is not str or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", value):
-                raise ValueError("Monitoring environment/project must be bounded identifiers.")
+        validate_monitor_scope(self.environment, self.project)
         for value in (self.model_name, self.source_table, self.prediction_table):
             qualified_name(value)
         _validate_selection(self.model_version, self.model_alias)
@@ -271,12 +276,16 @@ def parse_performance_policies(value: str) -> dict[str, dict]:
     return policies
 
 
-def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    """Reject duplicate policy fields and model keys before JSON discards them."""
+def _unique_json_object(
+    pairs: list[tuple[str, Any]],
+    *,
+    message: str = "Duplicate monitoring performance policy JSON key.",
+) -> dict[str, Any]:
+    """Reject duplicate policy, identity and model keys before JSON discards them."""
     result = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError("Duplicate monitoring performance policy JSON key.")
+            raise ValueError(message)
         result[key] = value
     return result
 
