@@ -19,13 +19,6 @@ from scipy.optimize import minimize
 logger = logging.getLogger(__name__)
 
 
-def _resolve_classes(y_true: Any, classes: Any) -> np.ndarray:
-    """Return an explicit class array, defaulting to sorted unique y_true labels."""
-    if classes is not None:
-        return np.asarray(classes)
-    return np.unique(np.asarray(y_true))
-
-
 def _class_threshold_array(thresholds: dict[Any, float], classes: np.ndarray) -> np.ndarray:
     """Validate threshold coverage and order values by probability column."""
     missing = [c for c in classes if c not in thresholds]
@@ -154,9 +147,9 @@ def _grid_search_binary(
     metric: Callable[[Any, Any], float],
     classes: np.ndarray,
     grid_points: int,
+    present: np.ndarray,
 ) -> dict[Any, float]:
     """Grid search over (0, 1) exclusive for the best binary threshold."""
-    present = np.unique(y_true)
     if len(present) < 2:
         # With one class in the validation split every candidate scores
         # identically, so a strict `>` tie-break would keep the first grid
@@ -292,7 +285,8 @@ def optimize_thresholds(
     """
     y_true = np.asarray(y_true)
     y_proba = np.asarray(y_proba, dtype=float)
-    classes = _resolve_classes(y_true, classes)
+    inferred = classes is None
+    classes = np.unique(y_true) if inferred else np.asarray(classes)
 
     if strategy is None:
         strategy = "grid" if len(classes) == 2 else "nelder-mead"
@@ -304,5 +298,6 @@ def optimize_thresholds(
             raise ValueError(
                 "The 'grid' strategy requires binary classification (exactly two classes)."
             )
-        return _grid_search_binary(y_true, y_proba, metric, classes, grid_points)
+        present = classes if inferred else np.unique(y_true)
+        return _grid_search_binary(y_true, y_proba, metric, classes, grid_points, present)
     return _nelder_mead_multiclass(y_true, y_proba, metric, classes)
