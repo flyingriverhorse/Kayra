@@ -9,7 +9,12 @@ from typing import Any
 from ...data.delta_io.delta import history
 from ...lifecycle._lifecycle_state import LifecycleContext, PhaseStore
 from ...observability.monitoring.monitoring import run_monitoring
-from ...observability.monitoring.monitoring_config import MonitorConfig, json_digest, qualified_name
+from ...observability.monitoring.monitoring_config import (
+    MonitorConfig,
+    json_digest,
+    observation_references,
+    qualified_name,
+)
 from ...observability.monitoring.monitoring_output import render_monitor_output
 from ...observability.monitoring.monitoring_registration import (
     monitoring_destination,
@@ -241,13 +246,8 @@ def _observe_configs(
         start, end = now - timedelta(days=1), now
     else:
         start, end = scoring_observation_window(spark, configs[0], request["commit_version"])
-    references = [_observation_reference(namespace, config, start, end) for config in configs]
-    dbutils.jobs.taskValues.set(
-        key="monitoring_reference",
-        value=references[0]
-        if len(references) == 1
-        else {"status": "ready", "observations": references},
-    )
+    value = observation_references(namespace, configs, start, end)
+    dbutils.jobs.taskValues.set(key="monitoring_reference", value=value)
     pending = _pending_configs(spark, namespace, configs, start, end)
     if not pending:
         return {"status": "already_observed"}
@@ -301,20 +301,6 @@ def _validate_requested_models(configs: list[MonitorConfig], workflow: dict, val
             raise ValueError("Monitoring requires one pinned model-set version.")
     elif len(configs) != 1 or configs[0].model_name != workflow["model_name"]:
         raise ValueError("Monitoring destination or model differs from the scoring request.")
-
-
-def _observation_reference(
-    namespace: str, config: MonitorConfig, start: datetime, end: datetime
-) -> dict:
-    """Publish a compact lookup for each component's durable monitoring result."""
-    return {
-        "status": "ready",
-        "namespace": namespace,
-        "monitor_id": config.monitor_id,
-        "config_digest": json_digest(config.payload()),
-        "window_start": start.isoformat(),
-        "window_end": end.isoformat(),
-    }
 
 
 def run_scoring_monitor_notebook(

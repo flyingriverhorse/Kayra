@@ -6,7 +6,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ...observability.monitoring.monitoring import run_monitoring
-from ...observability.monitoring.monitoring_config import MonitorConfig, json_digest
+from ...observability.monitoring.monitoring_config import (
+    MonitorConfig,
+    json_digest,
+    observation_references,
+)
 from ...observability.monitoring.monitoring_registration import monitoring_destination
 from ...observability.monitoring.monitoring_sources import observation_window
 from ...observability.monitoring.monitoring_store import (
@@ -100,20 +104,7 @@ def _publish_references(
     dbutils: Any, namespace: str, configs: list, start: datetime, end: datetime
 ) -> None:
     """Keep the existing report and guarded retraining tasks bound to exact observations."""
-    references = [
-        {
-            "status": "ready",
-            "namespace": namespace,
-            "monitor_id": config.monitor_id,
-            "config_digest": json_digest(config.payload()),
-            "window_start": start.isoformat(),
-            "window_end": end.isoformat(),
-        }
-        for config in configs
-    ]
-    value = (
-        references[0] if len(references) == 1 else {"status": "ready", "observations": references}
-    )
+    value = observation_references(namespace, configs, start, end)
     dbutils.jobs.taskValues.set(key="monitoring_reference", value=value)
 
 

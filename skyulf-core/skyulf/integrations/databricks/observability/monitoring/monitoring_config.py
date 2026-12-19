@@ -4,6 +4,7 @@ import json
 import math
 import re
 from dataclasses import asdict, dataclass, fields
+from datetime import datetime
 from typing import Any, Self
 
 from skyulf.profiling._drift_settings import (
@@ -123,6 +124,26 @@ class MonitorConfig:
         if self.serving_endpoint is None:
             payload.pop("serving_endpoint")
         return payload
+
+
+def observation_references(
+    namespace: str, configs: list[MonitorConfig], start: datetime, end: datetime
+) -> dict[str, Any]:
+    """Bind reporting and retraining to the exact observation windows in component order."""
+    references = [
+        {
+            "status": "ready",
+            "namespace": namespace,
+            "monitor_id": config.monitor_id,
+            "config_digest": json_digest(config.payload()),
+            "window_start": start.isoformat(),
+            "window_end": end.isoformat(),
+        }
+        for config in configs
+    ]
+    return (
+        references[0] if len(references) == 1 else {"status": "ready", "observations": references}
+    )
 
 
 def _validate_serving(config: MonitorConfig) -> None:

@@ -298,6 +298,51 @@ def test_noop_repairs_missing_measurement_without_repeating_completed_report(mon
     assert result.get("status") == ("already_observed" if measured else None)
 
 
+@pytest.mark.parametrize("names", [("one",), ("two", "one")])
+def test_cached_observation_references_match_spark(monkeypatch, names):
+    """Retries still publish the exact ordered references required for guarded retraining."""
+    from skyulf.integrations.databricks.jobs.monitoring import monitoring_tasks as tasks
+    from skyulf.integrations.databricks.jobs.monitoring import spark_monitoring_job as job
+    from skyulf.integrations.databricks.observability.monitoring import monitoring_config as config
+
+    start = datetime(2026, 10, 1, tzinfo=UTC)
+    end = start + timedelta(microseconds=1)
+    namespace = "ops.monitoring"
+    configs = [
+        config.MonitorConfig(
+            environment="test",
+            project="risk",
+            model_name=f"models.risk.{name}",
+            model_version="2",
+            source_table="data.risk.source",
+            prediction_table="data.risk.predictions",
+        )
+        for name in names
+    ]
+    expected = [
+        {
+            "status": "ready",
+            "namespace": namespace,
+            "monitor_id": item.monitor_id,
+            "config_digest": config.json_digest(item.payload()),
+            "window_start": "2026-10-01T00:00:00+00:00",
+            "window_end": "2026-10-01T00:00:00.000001+00:00",
+        }
+        for item in configs
+    ]
+    value = expected[0] if len(names) == 1 else {"status": "ready", "observations": expected}
+    local, remote = Mock(), Mock()
+    monkeypatch.setattr(tasks, "scoring_observation_window", lambda *args: (start, end))
+    monkeypatch.setattr(tasks, "completed_observation", lambda *args: True)
+    receipt = {"noop": True, "has_saved_batch": True, "commit_version": 1}
+    result = tasks._observe_configs(None, local, namespace, configs, receipt, {}, {})
+    job._publish_references(remote, namespace, configs, start, end)
+    assert result == {"status": "already_observed"}
+    for dbutils in (local, remote):
+        dbutils.jobs.taskValues.set.assert_called_once_with(key="monitoring_reference", value=value)
+    assert config.observation_references(namespace, configs, start, end) == value
+
+
 def test_successful_monitor_only_repair_does_not_recalculate(monkeypatch):
     """An exact successful observation cannot become failed due to a later transient read error."""
     from skyulf.integrations.databricks.jobs.monitoring import monitoring_tasks as tasks
