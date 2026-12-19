@@ -5,6 +5,7 @@ Splitters only need the problem type from the wrapped calculator, so it is
 taken as an explicit ``problem_type`` argument.
 """
 
+import logging
 from typing import Any
 
 import numpy as np
@@ -107,11 +108,53 @@ def build_shuffle_split_cv(config: TuningConfig) -> Any:
     return build_shuffle_split(config.cv_folds, config.cv_random_state)
 
 
+class _ClassificationKFold(KFold):
+    """Diagnose missing classes on the actual folds without consuming an extra RNG draw."""
+
+    _checked = False
+
+    def split(self, X: Any, y: Any = None, groups: Any = None) -> Any:
+        """Keep sklearn membership and warn once per search, even across many candidates."""
+        folds = super().split(X, y, groups)
+        if self._checked or np.ndim(y) != 1:
+            yield from folds
+            return
+        try:
+            codes, classes = pd.factorize(np.asarray(y), use_na_sentinel=False)
+        except TypeError:
+            # KFold does not require hashable labels. Leave validation to the estimator.
+            yield from folds
+            return
+        totals = np.bincount(codes)
+        for index, (train, test) in enumerate(folds, start=1):
+            counts = np.bincount(codes[test], minlength=len(classes))
+            missing_train = np.any(counts == totals)
+            if missing_train or np.any(counts == 0):
+                side = "training" if missing_train else "validation"
+                logging.getLogger(__name__).warning(
+                    "Classification fold %d is missing a class in its %s rows. "
+                    "Consider stratified_k_fold and no more folds than the smallest class count.",
+                    index,
+                    side,
+                )
+                self._checked = True
+                yield train, test
+                yield from folds
+                return
+            yield train, test
+        self._checked = not self.shuffle or isinstance(self.random_state, (int, np.integer))
+
+
 def build_kfold(
-    n_splits: int, shuffle: bool, random_state: int | None, *, stratified: bool
+    n_splits: int,
+    shuffle: bool,
+    random_state: int | None,
+    *,
+    stratified: bool,
+    classification: bool = False,
 ) -> KFold | StratifiedKFold:
     """Construct the selected K-fold splitter, omitting the seed for unshuffled folds."""
-    cls = StratifiedKFold if stratified else KFold
+    cls = StratifiedKFold if stratified else _ClassificationKFold if classification else KFold
     return cls(n_splits=n_splits, shuffle=shuffle, random_state=random_state if shuffle else None)
 
 
@@ -128,6 +171,7 @@ def build_standard_splitter(
         shuffle,
         seed,
         stratified=method == "stratified_k_fold" and problem_type == "classification",
+        classification=problem_type == "classification",
     )
 
 

@@ -97,6 +97,59 @@ def test_stratified_regression_fallback_is_specific_to_ordinary_cv(caplog):
         cv_policy.policy_splitter(config, "regression", X, {})
 
 
+@pytest.mark.parametrize(
+    ("labels", "side"),
+    [(["rare"] + ["usual"] * 8, "training"), ([0, 0, 0, 1, 0, 0, 1, 0, 0], "validation")],
+)
+def test_plain_kfold_warns_once_on_actual_class_loss(labels, side, caplog):
+    """Diagnose missing classes without dropping folds or flooding candidate searches."""
+    config = TuningConfig(cv_type="k_fold", cv_folds=3, cv_shuffle=False)
+    tuning = splitters.select_cv_by_type(config, "classification")
+    X = np.arange(len(labels))
+    for _ in range(2):
+        held_out = [test.tolist() for _, test in tuning.split(X, pd.Series(labels))]
+        assert held_out == X.reshape(3, 3).tolist()
+    messages = [message for message in caplog.messages if "stratified_k_fold" in message]
+    assert len(messages) == 1
+    assert side in messages[0] and "fold 1" in messages[0]
+
+
+def test_plain_kfold_checks_healthy_deterministic_search_once(monkeypatch):
+    """Avoid recounting the same classes for every candidate on fixed folds."""
+    from unittest.mock import Mock
+
+    config = TuningConfig(cv_type="k_fold", cv_folds=3, cv_shuffle=False)
+    tuning = splitters.select_cv_by_type(config, "classification")
+    factorize = Mock(wraps=pd.factorize)
+    monkeypatch.setattr(pd, "factorize", factorize)
+    labels = pd.Series([0, 1, 2] * 3)
+    for _ in range(2):
+        assert len(list(tuning.split(np.arange(9), labels))) == 3
+    factorize.assert_called_once()
+
+
+def test_plain_kfold_leaves_unhashable_labels_to_the_estimator():
+    """A diagnostic must not fail the split for labels sklearn KFold does not inspect."""
+    config = TuningConfig(cv_type="k_fold", cv_folds=3, cv_shuffle=False)
+    tuning = splitters.select_cv_by_type(config, "classification")
+    labels = pd.Series([{"class": value} for value in range(6)])
+    assert [test.tolist() for _, test in tuning.split(np.arange(6), labels)] == [
+        [0, 1],
+        [2, 3],
+        [4, 5],
+    ]
+
+
+@pytest.mark.parametrize("problem", ["classification", "regression"])
+def test_plain_kfold_does_not_warn_for_valid_splits(problem, caplog):
+    """Ordinary regression and full class coverage should stay quiet."""
+    config = TuningConfig(cv_type="k_fold", cv_folds=3, cv_shuffle=False)
+    tuning = splitters.select_cv_by_type(config, problem)
+    labels = [0, 1, 2] * 3 if problem == "classification" else list(range(9))
+    assert len(list(tuning.split(np.arange(9), labels))) == 3
+    assert not any("stratified_k_fold" in message for message in caplog.messages)
+
+
 @pytest.mark.parametrize("method", ["k_fold", "stratified_k_fold"])
 @pytest.mark.parametrize("shuffle", [False, True])
 def test_kfold_membership_matches_across_training_and_tuning(method, shuffle):
