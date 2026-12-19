@@ -862,7 +862,7 @@ class TestNumericStatParityWithPandas:
         ``model_dump(mode="json")`` keeps Python ``nan``, and the stdlib-JSON
         persistence path (``backend/eda/tasks.py`` writes it into the report's
         JSON column) then emits a bare ``NaN`` token — invalid JSON that the
-        browser's ``JSON.parse`` rejects. Only the orjson-based EDA route
+        browser's ``JSON.parse`` rejects. Only the EDA response encoder
         happened to coerce it. A NaN-bearing column must not be able to produce
         a profile that cannot be stored or read back.
         """

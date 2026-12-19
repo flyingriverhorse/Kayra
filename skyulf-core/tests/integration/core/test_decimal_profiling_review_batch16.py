@@ -31,6 +31,13 @@ def test_decimal_numeric_profile_preserves_source_and_samples():
     assert '"1.25"' in profile.model_dump_json()
 
 
+def test_decimal_outlier_deviation_with_float_median():
+    """Polars can return float medians for exact decimal rows."""
+    amount = Decimal("2.50")
+    explanation = EDAAnalyzer._outlier_row_explanation({"amount": amount}, {"amount": 1.0})
+    assert explanation == [{"feature": "amount", "value": amount, "median": 1.0, "diff_pct": 150.0}]
+
+
 def test_decimal_joint_analytics_use_local_float_views():
     """Decimal features and targets must participate in numeric diagnostics on safe views."""
     rng = np.random.default_rng(28)

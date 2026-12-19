@@ -13,7 +13,6 @@ pydantic>=2.4.0,<3.0.0
 pydantic-settings>=2.0.0,<3.0.0
 python-dotenv>=1.2.2,<2.0.0        # Environment variable loading
 python-multipart>=0.0.27            # Form data / file upload support for FastAPI
-orjson>=3.9.0                       # High performance JSON serialization
 
 # === ASYNC TASK QUEUE ===
 celery[redis]>=5.4.0,<6.0.0
@@ -49,7 +48,7 @@ urllib3>=2.8.0,<3.0.0               # Security floor for transitive HTTP clients
 slowapi>=0.1.9                       # Per-endpoint rate limiting for FastAPI
 
 # === OBSERVABILITY ===
-sentry-sdk[fastapi]>=2.0.0           # Error tracking + release tagging + transaction tracing
+sentry-sdk[fastapi]>=2.0.0,<3        # v3 removes start_transaction and send_default_pii
 
 # === TERMINAL & LOGGING ===
 rich>=13.0.0                         # Beautiful terminal logging

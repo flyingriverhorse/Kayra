@@ -119,24 +119,25 @@ def _classify(
 
     Returns ``(loader, preprocess, feature_target_split, train_test_split, model)``.
     """
-    loader: _NodeIn | None = None
-    feat_target: _NodeIn | None = None
-    train_test: _NodeIn | None = None
-    model: _NodeIn | None = None
+    first: dict[str, _NodeIn] = {}
     preprocess: list[_NodeIn] = []
     for n in nodes:
         st = n.step_type
         if st in _DATA_LOADER_STEPS:
-            loader = loader or n
-        elif st == "feature_target_split":
-            feat_target = feat_target or n
-        elif st == "TrainTestSplitter":
-            train_test = train_test or n
+            first.setdefault("loader", n)
+        elif st in {"feature_target_split", "TrainTestSplitter"}:
+            first.setdefault(st, n)
         elif st in _MODELING_STEPS:
-            model = model or n
+            first.setdefault("model", n)
         elif st in _RESAMPLER_STEPS or st not in _PREVIEW_STEPS:
             preprocess.append(n)
-    return loader, preprocess, feat_target, train_test, model
+    return (
+        first.get("loader"),
+        preprocess,
+        first.get("feature_target_split"),
+        first.get("TrainTestSplitter"),
+        first.get("model"),
+    )
 
 
 # ---------------------------------------------------------------------------

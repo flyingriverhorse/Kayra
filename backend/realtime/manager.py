@@ -7,10 +7,10 @@ subscribes to the Redis pub/sub channel and broadcasts every message.
 
 import asyncio
 import contextlib
+import json
 import logging
 from typing import Any
 
-import orjson
 from fastapi import WebSocket
 
 from backend.config import get_settings
@@ -25,7 +25,12 @@ def _wrap_payload(raw: str) -> str:
     Shared by both the Redis subscriber loop and the local-bus loop.
     Returns the final string ready for ``broadcast()``.
     """
-    return orjson.dumps({"channel": "jobs", "data": orjson.loads(raw)}).decode()
+    return json.dumps(
+        {"channel": "jobs", "data": json.loads(raw)},
+        ensure_ascii=False,
+        allow_nan=False,
+        separators=(",", ":"),
+    )
 
 
 class ConnectionManager:

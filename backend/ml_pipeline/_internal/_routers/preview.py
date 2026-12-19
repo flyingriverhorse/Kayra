@@ -545,51 +545,44 @@ def _aggregate_branch_previews(
     """
     preview_data: Any = {}
     preview_totals: dict[str, int] = {}
-    branch_previews: dict[str, Any] | None = None
-    branch_preview_totals: dict[str, dict[str, int]] | None = None
-    branch_node_ids: dict[str, list[str]] | None = None
+    branch_previews: dict[str, Any] = {}
+    branch_preview_totals: dict[str, dict[str, int]] = {}
+    branch_node_ids: dict[str, list[str]] = {}
     combined_node_results: dict[str, Any] = {}
     # Aggregate status: failed > running > success
     agg_status = "success"
     first_pdf = None
 
     is_multi = len(sub_results) > 1
-    if is_multi:
-        branch_previews = {}
-        branch_preview_totals = {}
-        branch_node_ids = {}
 
     for idx, (orig_sub, runnable_sub, sub_result) in enumerate(sub_results):
         for k, v in sub_result.node_results.items():
             combined_node_results[k] = v.__dict__
         if sub_result.status != "success":
             agg_status = sub_result.status
-        if sub_result.status == "success" and runnable_sub.nodes:
-            target_id = _pick_target_node_id(runnable_sub.nodes)
-            pdata, ptotals, pdf = _extract_preview(artifact_store, target_id)
-            if idx == 0:
-                preview_data = pdata
-                preview_totals = ptotals
-                first_pdf = pdf
-            if (
-                is_multi
-                and branch_previews is not None
-                and branch_node_ids is not None
-                and branch_preview_totals is not None
-            ):
-                # Label uses the ORIGINAL sub (training node included) so
-                # the model name shows up in the tab.
-                label = _branch_label(idx, orig_sub, dup_suffix_by_branch.get(idx, ""))
-                branch_previews[label] = pdata
-                branch_preview_totals[label] = ptotals
-                branch_node_ids[label] = [n.node_id for n in runnable_sub.nodes]
+            continue
+        if not runnable_sub.nodes:
+            continue
+        target_id = _pick_target_node_id(runnable_sub.nodes)
+        pdata, ptotals, pdf = _extract_preview(artifact_store, target_id)
+        if idx == 0:
+            preview_data, preview_totals, first_pdf = pdata, ptotals, pdf
+        if is_multi:
+            # Use the original graph so the model name appears in the tab.
+            label = _branch_label(idx, orig_sub, dup_suffix_by_branch.get(idx, ""))
+            branch_previews[label] = pdata
+            branch_preview_totals[label] = ptotals
+            branch_node_ids[label] = [n.node_id for n in runnable_sub.nodes]
 
+    branches = (
+        (branch_previews, branch_preview_totals, branch_node_ids)
+        if is_multi
+        else (None, None, None)
+    )
     return (
         preview_data,
         preview_totals,
-        branch_previews,
-        branch_preview_totals,
-        branch_node_ids,
+        *branches,
         combined_node_results,
         agg_status,
         first_pdf,

@@ -71,6 +71,19 @@ def partition_fold_steps(
     return first_split, unsafe, replay
 
 
+def _learner_names(steps: list[dict[str, Any]]) -> str:
+    """Keep fold leakage diagnostics stable across linear and branched graphs."""
+    return ", ".join(sorted({str(step.get("transformer")) for step in steps}))
+
+
+type _LoaderChain = tuple[str, list[tuple[str, list[dict[str, Any]]]]]
+type _RefitResult = tuple[
+    tuple["FoldPreprocessor", tuple[Any, Any], tuple[Any, Any] | None] | None,
+    str | None,
+    str | None,
+]
+
+
 class FeatureEngMixin:
     """Feature-engineer composition + model bundling helpers."""
 
@@ -487,13 +500,81 @@ class FeatureEngMixin:
             current_id = cfg.inputs[0] if cfg.inputs else None
         return None
 
-    def _try_fork_join_refit(
-        self, training_node: NodeConfig, target_col: str
-    ) -> tuple[
-        tuple["FoldPreprocessor", tuple[Any, Any], tuple[Any, Any] | None] | None,
-        str | None,
-        str | None,
-    ]:
+    @staticmethod
+    def _shared_trunk_length(chains: list[_LoaderChain]) -> int:
+        """Count consecutive common nodes, stopping at the shortest branch."""
+        length = 0
+        for nodes in zip(*(chain for _, chain in chains), strict=False):
+            if len({node_id for node_id, _ in nodes}) != 1:
+                break
+            length += 1
+        return length
+
+    @staticmethod
+    def _refit_fork(
+        trunk: _LoaderChain, prefix_len: int, target_col: str
+    ) -> tuple[str | None, str | None, str | None]:
+        """Require a splitter boundary with no learned preprocessing before it."""
+        loader_id, chain = trunk
+        if prefix_len == 0:
+            return None, "branches share no common trunk", "unsupported_graph"
+        fork_id = chain[prefix_len - 1][0]
+        fork_steps = dict(chain).get(fork_id)
+        if not fork_steps or fork_id == loader_id:
+            return None, "no splitter fork point on the shared trunk", "fork_not_splitter"
+        fork_splitter = fork_steps[-1].get("transformer")
+        if fork_splitter not in ("TrainTestSplitter", "Split"):
+            return (
+                None,
+                (
+                    f"fork node '{fork_id}' must end with a TrainTestSplitter/Split "
+                    f"step, found '{fork_splitter}'"
+                ),
+                "fork_not_splitter",
+            )
+        # The fork artifact already contains all transformations before the split.
+        trunk_steps = [step for _, steps in chain[: prefix_len - 1] for step in steps]
+        trunk_steps.extend(fork_steps[:-1])
+        trunk_learners = [step for step in trunk_steps if _step_learns_from_data(step, target_col)]
+        if trunk_learners:
+            names = _learner_names(trunk_learners)
+            return (
+                None,
+                (
+                    f"data-dependent trunk step(s) before the fork splitter ({names}) "
+                    "cannot be re-fit safely per fold"
+                ),
+                "learner_before_split",
+            )
+        return fork_id, None, None
+
+    @staticmethod
+    def _refit_branches(
+        chains: list[_LoaderChain], inputs: list[str], prefix_len: int
+    ) -> tuple[list[list[dict[str, Any]]] | None, str | None, str | None]:
+        """Collect steps that preserve row alignment after the shared split."""
+        branch_lists: list[list[dict[str, Any]]] = []
+        for (_loader, chain), input_id in zip(chains, inputs, strict=True):
+            branch_steps = [step for _, steps in chain[prefix_len:] for step in steps]
+            if not branch_steps:
+                return (
+                    None,
+                    (f"branch '{input_id}' has no steps after the fork point"),
+                    "unsupported_graph",
+                )
+            for step in branch_steps:
+                transformer = step.get("transformer")
+                reason = merged_branch_step_unsafe_reason(step)
+                if reason is not None:
+                    return (
+                        None,
+                        (f"branch step '{transformer}' {reason}"),
+                        "row_changing_branch_step",
+                    )
+            branch_lists.append(branch_steps)
+        return branch_lists, None, None
+
+    def _try_fork_join_refit(self, training_node: NodeConfig, target_col: str) -> _RefitResult:
         """Resolve per-fold refit for a fork-join merged graph (task #11).
 
         Supported shape: a shared trunk ending in a node whose last step is a
@@ -511,7 +592,7 @@ class FeatureEngMixin:
         if len(inputs) < 2:
             return None, "training node has fewer than two merged inputs", "unsupported_graph"
 
-        chains: list[tuple[str, list[tuple[str, list[dict[str, Any]]]]]] = []
+        chains: list[_LoaderChain] = []
         for input_id in inputs:
             walked = self._branch_chain_up_to_loader(input_id)
             if walked is None:
@@ -530,69 +611,13 @@ class FeatureEngMixin:
                 "unsupported_graph",
             )
 
-        # Fork point = last node of the longest common node-id prefix.
-        node_sequences = [[node_id for node_id, _steps in chain] for _loader, chain in chains]
-        prefix_len = 0
-        for position in range(min(len(seq) for seq in node_sequences)):
-            ids_at_position = {seq[position] for seq in node_sequences}
-            if len(ids_at_position) != 1:
-                break
-            prefix_len += 1
-        if prefix_len == 0:
-            return None, "branches share no common trunk", "unsupported_graph"
-        fork_id = node_sequences[0][prefix_len - 1]
-        fork_steps = dict(chains[0][1]).get(fork_id)
-        if not fork_steps or fork_id == loaders.pop():
-            return None, "no splitter fork point on the shared trunk", "fork_not_splitter"
-        fork_splitter = fork_steps[-1].get("transformer")
-        if fork_splitter not in ("TrainTestSplitter", "Split"):
-            return (
-                None,
-                (
-                    f"fork node '{fork_id}' must end with a TrainTestSplitter/Split "
-                    f"step, found '{fork_splitter}'"
-                ),
-                "fork_not_splitter",
-            )
-
-        # Trunk steps before the fork splitter are already baked into the
-        # fork artifact. Data-dependent ones learned from the full trunk
-        # frame (held-out rows included) — the same leak the linear path
-        # falls back on, so refuse the refit with an explicit reason.
-        trunk_steps = [
-            step for _node_id, steps in chains[0][1][: prefix_len - 1] for step in steps
-        ] + list(fork_steps[:-1])
-        trunk_learners = [step for step in trunk_steps if _step_learns_from_data(step, target_col)]
-        if trunk_learners:
-            names = ", ".join(sorted({str(step.get("transformer")) for step in trunk_learners}))
-            return (
-                None,
-                (
-                    f"data-dependent trunk step(s) before the fork splitter ({names}) "
-                    "cannot be re-fit safely per fold"
-                ),
-                "learner_before_split",
-            )
-
-        branch_lists: list[list[dict[str, Any]]] = []
-        for (_loader, chain), input_id in zip(chains, inputs, strict=True):
-            branch_steps = [step for node_id, steps in chain[prefix_len:] for step in steps]
-            if not branch_steps:
-                return (
-                    None,
-                    (f"branch '{input_id}' has no steps after the fork point"),
-                    "unsupported_graph",
-                )
-            for step in branch_steps:
-                transformer = step.get("transformer")
-                reason = merged_branch_step_unsafe_reason(step)
-                if reason is not None:
-                    return (
-                        None,
-                        (f"branch step '{transformer}' {reason}"),
-                        "row_changing_branch_step",
-                    )
-            branch_lists.append(branch_steps)
+        prefix_len = self._shared_trunk_length(chains)
+        fork_id, warning, code = self._refit_fork(chains[0], prefix_len, target_col)
+        if fork_id is None:
+            return None, warning, code
+        branch_lists, warning, code = self._refit_branches(chains, inputs, prefix_len)
+        if branch_lists is None:
+            return None, warning, code
 
         strategy = self._get_merge_strategy(training_node.node_id)
         fork_artifact = self.artifact_store.load(fork_id)
@@ -610,6 +635,71 @@ class FeatureEngMixin:
             f"Per-fold preprocessing refit enabled: {n_steps} step(s) across "
             f"{len(branch_lists)} merged branch(es) re-fit inside every CV/tuning "
             "fold (scores are leakage-free)."
+        )
+        return (adapter, payload, validation_payload), None, None
+
+    def _resolve_branched_refit(self, training_node: NodeConfig, target_col: str) -> _RefitResult:
+        """Skip stateless graphs and diagnose unsupported learned branches."""
+        if not self._upstream_has_learners(training_node, target_col):
+            return None, None, None
+        if len(dict.fromkeys(training_node.inputs or [])) <= 1:
+            return (
+                None,
+                "upstream graph is not a linear chain (merged branches or unsupported nodes)",
+                "unsupported_graph",
+            )
+        merged, reason, code = self._try_fork_join_refit(training_node, target_col)
+        if merged is not None:
+            return merged, None, None
+        return (
+            None,
+            reason or "merged graph is not a supported fork-join of transformer branches",
+            code or "unsupported_graph",
+        )
+
+    def _resolve_linear_refit(self, resolved: _LoaderChain, target_col: str) -> _RefitResult:
+        """Replay learned steps against the original loader or saved split membership."""
+        loader_id, chain = resolved
+
+        flat: list[tuple[dict[str, Any], str, int, int]] = [
+            (step, node_id, idx, len(steps))
+            for node_id, steps in chain
+            for idx, step in enumerate(steps)
+        ]
+        first_split, pre_split_learners, learning_steps = partition_fold_steps(
+            [step for step, *_ in flat], target_col
+        )
+        if pre_split_learners:
+            # Re-fitting full-frame learners would leak held-out statistics
+            # and apply their transformation to the split a second time.
+            names = _learner_names(pre_split_learners)
+            warning = (
+                f"data-dependent step(s) before the first row splitter ({names}) "
+                "cannot be re-fit safely per fold"
+            )
+            return None, warning, "learner_before_split"
+        if not learning_steps:
+            return None, None, None
+
+        if first_split is None:
+            source = self.artifact_store.load(loader_id)
+        else:
+            _, node_id, idx, total = flat[first_split]
+            if idx == total - 1:
+                source = self.artifact_store.load(node_id)
+            else:
+                # Re-running an unseeded in-node split could move held-out rows into training.
+                source = self.artifact_store.load(f"exec_{node_id}_split")
+                if not isinstance(source, SplitDataset):
+                    raise ValueError("Saved pre-transform split payload is not a SplitDataset")
+            self._fold_policy_dataset = source
+
+        payload = self._split_train_payload(source, target_col)
+        validation_payload = self._split_validation_payload(source, target_col)
+        adapter = FeatureEngineerFoldAdapter(learning_steps, target_column=target_col)
+        self.log(
+            f"Per-fold preprocessing refit enabled: {len(learning_steps)} step(s) "
+            "re-fit inside every CV/tuning fold (scores are leakage-free)."
         )
         return (adapter, payload, validation_payload), None, None
 
@@ -634,107 +724,34 @@ class FeatureEngMixin:
         Explicit ``on_leakage='warn'`` or ``'ignore'`` permits legacy fallback.
         """
         self._fold_policy_dataset = None
-        warning = None
-        code: str | None = None
         try:
-            resolved = self._upstream_fe_chain(training_node)
-            if resolved is None:
-                if not self._upstream_has_learners(training_node, target_col):
-                    return None, None
-                if len(dict.fromkeys(training_node.inputs or [])) > 1:
-                    merged, merged_reason, merged_code = self._try_fork_join_refit(
-                        training_node, target_col
-                    )
-                    if merged is not None:
-                        return merged, None
-                    warning = merged_reason or (
-                        "merged graph is not a supported fork-join of transformer branches"
-                    )
-                    code = merged_code or "unsupported_graph"
-                else:
-                    warning = (
-                        "upstream graph is not a linear chain (merged branches or "
-                        "unsupported nodes)"
-                    )
-                    code = "unsupported_graph"
-                return None, code
-            loader_id, chain = resolved
-
-            flat: list[tuple[dict[str, Any], str, int, int]] = [
-                (step, node_id, idx, len(steps))
-                for node_id, steps in chain
-                for idx, step in enumerate(steps)
-            ]
-            first_split, pre_split_learners, learning_steps = partition_fold_steps(
-                [step for step, *_ in flat], target_col
-            )
-            if pre_split_learners:
-                # Re-fitting full-frame learners would leak held-out statistics
-                # and apply their transformation to the split a second time.
-                names = ", ".join(
-                    sorted({str(step.get("transformer")) for step in pre_split_learners})
-                )
-                warning = (
-                    f"data-dependent step(s) before the first row splitter ({names}) "
-                    "cannot be re-fit safely per fold"
-                )
-                code = "learner_before_split"
-                return None, code
-            if not learning_steps:
-                # Only splitters (and stateless pre-split steps) upstream:
-                # nothing data-dependent to refit per fold.
-                return None, None
-
-            if first_split is None:
-                # No split at all: the raw loader frame IS the train payload.
-                loader_frame = self.artifact_store.load(loader_id)
-                payload = self._split_train_payload(loader_frame, target_col)
-                validation_payload = self._split_validation_payload(loader_frame, target_col)
+            chain = self._upstream_fe_chain(training_node)
+            if chain is None:
+                resolved, warning, code = self._resolve_branched_refit(training_node, target_col)
             else:
-                _step, node_id, idx, total = flat[first_split]
-                if idx == total - 1:
-                    # The first row splitter ends at a node boundary, so its stored
-                    # output artifact is the pre-transform SplitDataset itself.
-                    split_artifact = self.artifact_store.load(node_id)
-                    self._fold_policy_dataset = split_artifact
-                    payload = self._split_train_payload(split_artifact, target_col)
-                    validation_payload = self._split_validation_payload(split_artifact, target_col)
-                else:
-                    # An in-node split must retain its original row membership.
-                    # Re-running even an otherwise identical prefix can move
-                    # held-out rows into training when randomness is unseeded.
-                    split_artifact = self.artifact_store.load(f"exec_{node_id}_split")
-                    if not isinstance(split_artifact, SplitDataset):
-                        raise ValueError("Saved pre-transform split payload is not a SplitDataset")
-                    self._fold_policy_dataset = split_artifact
-                    payload = self._split_train_payload(split_artifact, target_col)
-                    validation_payload = self._split_validation_payload(split_artifact, target_col)
-
-            adapter = FeatureEngineerFoldAdapter(learning_steps, target_column=target_col)
-            self.log(
-                f"Per-fold preprocessing refit enabled: {len(learning_steps)} step(s) "
-                "re-fit inside every CV/tuning fold (scores are leakage-free)."
-            )
-            return (adapter, payload, validation_payload), None
+                resolved, warning, code = self._resolve_linear_refit(chain, target_col)
         except Exception:
             logger.exception("Failed to resolve per-fold preprocessing")
-            warning = "payload reconstruction failed"
-            code = "payload_reconstruction_failed"
-            return None, code
-        finally:
-            if warning is not None:
-                message = (
-                    f"Per-fold preprocessing refit skipped: {warning}; "
-                    "CV/tuning scores may be optimistically biased."
+            resolved, warning, code = (
+                None,
+                "payload reconstruction failed",
+                "payload_reconstruction_failed",
+            )
+
+        if warning is not None:
+            message = (
+                f"Per-fold preprocessing refit skipped: {warning}; "
+                "CV/tuning scores may be optimistically biased."
+            )
+            mode = getattr(self, "_on_leakage", "raise")
+            if mode == "raise" and self._upstream_has_learners(training_node, target_col):
+                raise ValueError(
+                    message + " Use a supported graph, or explicitly set on_leakage='warn' "
+                    "or 'ignore' to accept pre-fitted preprocessing."
                 )
-                mode = getattr(self, "_on_leakage", "raise")
-                if mode == "raise" and self._upstream_has_learners(training_node, target_col):
-                    raise ValueError(
-                        message + " Use a supported graph, or explicitly set on_leakage='warn' "
-                        "or 'ignore' to accept pre-fitted preprocessing."
-                    )
-                if mode == "warn":
-                    self.log(message)
+            if mode == "warn":
+                self.log(message)
+        return resolved, code
 
     def _run_feature_engineering(self, node: NodeConfig) -> tuple[str, dict[str, Any]]:
         """Fit a feature pipeline while preserving split snapshots and fitted artifacts."""

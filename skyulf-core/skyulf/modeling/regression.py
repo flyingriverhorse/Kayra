@@ -25,9 +25,9 @@ except ImportError:
 try:
     from lightgbm import LGBMRegressor  # ty: ignore[unresolved-import]
 
-    from ._lightgbm import _SilentLgbmLogger as _SilentLgbmLogger
-    from ._lightgbm import resolve_sampling_frequency
+    from . import _lightgbm
 
+    _SilentLgbmLogger = _lightgbm.SilentLgbmLogger
     LIGHTGBM_AVAILABLE = True
 except ImportError:
     LIGHTGBM_AVAILABLE = False
@@ -465,7 +465,7 @@ if LIGHTGBM_AVAILABLE:
 
         def _process_params(self, stage: str) -> dict[str, Any]:
             """Apply the sampling policy without mutating cloneable constructor state."""
-            return resolve_sampling_frequency(super()._process_params(stage))
+            return _lightgbm.resolve_sampling_frequency(super()._process_params(stage))
 
     class LGBMRegressorApplier(SklearnApplier):
         """LightGBM Regressor Applier.

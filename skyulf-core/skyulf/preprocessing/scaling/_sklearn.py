@@ -9,7 +9,7 @@ from ...utils import detect_numeric_columns
 from .._fitted_validation import _columns, local_state_fields
 from .._helpers import promote_configured_columns_to_float64, resolve_columns_then_to_numpy
 from .._schema import SkyulfSchema
-from ..base import BaseApplier, apply_method
+from ..base import BaseApplier
 from ..dispatcher import apply_dual_engine
 
 
@@ -81,11 +81,10 @@ def apply_scaler_polars(X: Any, y: Any, params: dict[str, Any]) -> tuple[Any, An
 class _SklearnScalerApplier(BaseApplier):
     """Replay a saved sklearn transformer while retaining paired labels."""
 
-    @apply_method
-    def apply(self, X: Any, y: Any, params: dict[str, Any]) -> Any:
+    def apply(self, df: Any, params: dict[str, Any]) -> Any:
         """Transform the fitted columns using the request's local engine."""
         return apply_dual_engine(
-            (X, y) if y is not None else X,
+            df,
             params,
             {"pandas": apply_scaler_pandas, "polars": apply_scaler_polars},
         )

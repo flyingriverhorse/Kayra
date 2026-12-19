@@ -27,7 +27,6 @@ dependencies = [
     "httpx>=0.25.0,<1.0.0",
     "urllib3>=2.8.0,<3.0.0",  # Security floor for transitive HTTP clients
     "numpy>=1.24.0",
-    "orjson>=3.9.0",
     "pandas>=2.0.0,<3.0.0",
     "polars>=1.43.2",
     "pyarrow>=23.0.1",
@@ -60,7 +59,7 @@ dependencies = [
     "fsspec>=2026.6.0",  # Sandbox reference-filesystem templates
     "patsy>=0.5.0,<1.0.0",
     "slowapi>=0.1.9",
-    "sentry-sdk[fastapi]>=2.0.0",
+    "sentry-sdk[fastapi]>=2.0.0,<3",  # v3 removes start_transaction and send_default_pii
     "xlsx2csv>=0.8.0",
     "openpyxl>=3.1.0",
     "rapidfuzz>=3.6.1,<4.0.0",
@@ -111,7 +110,7 @@ dev = [
     "pytest-benchmark>=5.0.0,<6.0.0",
     "pytest-xdist>=3.6.0,<4.0.0",  # Local parallel runs (scripts/test_targets.py); CI shards instead
     "jsonschema>=4.0.0,<5.0.0",  # Databricks template prompt visibility tests
-    "mlflow>=3.10,<4.0",  # Tracking integration tests and type checking
+    "mlflow>=3.18,<4.0",  # Tracking integration tests and type checking
     "PyYAML>=6.0.3,<7",  # Optional Bundle configuration and template checks
     "Werkzeug>=3.1.9",  # Reject Windows device paths in safe_join
 
@@ -129,7 +128,7 @@ dev = [
     "jupyter>=1.1.1",
     "jupyterlab>=4.6.4,<5.0.0",  # Patched notebook rendering and clipboard handling
     "notebook>=7.6.3,<8.0.0",
-    "tornado>=6.6,<7.0.0",  # Security floor for the notebook server stack
+    "tornado>=6.6.1,<7.0.0",  # Security floor for the notebook server stack
     "jupyter-server>=2.21.0,<3.0.0",  # Redact token-bearing request headers in logs
 
     # Security scanners

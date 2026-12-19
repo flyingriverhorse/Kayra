@@ -6,21 +6,19 @@ profiling work is dispatched off the request path, through Celery when
 routes list, cancel and serve those reports, and compute decomposition-tree
 splits on demand for the visualization.
 
-Report payloads are serialized with ``orjson`` into a raw ``Response`` rather
-than returned as dicts, because a profile blob runs to 2-10 MB on wide datasets
-and letting FastAPI re-encode it would buffer the whole thing twice.
+Pydantic writes report payloads directly to UTF-8 bytes. A raw ``Response``
+keeps FastAPI from buffering a 2-10 MB profile twice on wide datasets.
 """
 
 import logging
 from pathlib import Path
 from typing import Any, Literal, cast
 
-import orjson
 import pandas as pd
 import polars as pl
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from fastapi.responses import Response
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, TypeAdapter, field_validator
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -246,13 +244,17 @@ async def get_report_history(dataset_id: int, session: AsyncSession = Depends(ge
     ]
 
 
+_REPORT_JSON = TypeAdapter(dict[str, Any])
+
+
+def _report_response(report: EDAReport) -> Response:
+    """Encode the report once, including nulls for non-finite statistics."""
+    return Response(content=_REPORT_JSON.dump_json(report.to_dict()), media_type="application/json")
+
+
 @router.get("/{dataset_id}/latest")
 async def get_latest_report(dataset_id: int, session: AsyncSession = Depends(get_db)):
-    """Returns the most recent report for a dataset, regardless of status.
-
-    Uses orjson serialisation + raw Response to avoid double-buffering the
-    profile_data blob (can be 2-10 MB for wide datasets).
-    """
+    """Return the most recent report for a dataset, regardless of status."""
     await ensure_visible_in_demo(session, dataset_id)
     query = (
         select(EDAReport)
@@ -266,21 +268,17 @@ async def get_latest_report(dataset_id: int, session: AsyncSession = Depends(get
     if not report:
         raise HTTPException(status_code=404, detail="No analysis found for this dataset")
 
-    return Response(content=orjson.dumps(report.to_dict()), media_type="application/json")
+    return _report_response(report)
 
 
 @router.get("/reports/{report_id}")
 async def get_report(report_id: int, session: AsyncSession = Depends(get_db)):
-    """Get a specific report by ID.
-
-    Uses orjson serialisation + raw Response to avoid double-buffering the
-    profile_data blob (can be 2-10 MB for wide datasets).
-    """
+    """Get a specific report by ID."""
     report = await session.get(EDAReport, report_id)
     if not report:
         raise HTTPException(status_code=404, detail="Report not found")
     await ensure_visible_in_demo(session, report.data_source_id)
-    return Response(content=orjson.dumps(report.to_dict()), media_type="application/json")
+    return _report_response(report)
 
 
 class DecompositionRequest(BaseModel):

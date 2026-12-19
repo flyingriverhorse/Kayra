@@ -5,7 +5,7 @@ from typing import Any
 import lightgbm as _lgb  # ty: ignore[unresolved-import]
 
 
-class _SilentLgbmLogger:
+class SilentLgbmLogger:
     """Discard native LightGBM messages that escape the estimator's verbosity setting."""
 
     def info(self, msg: str) -> None:
@@ -16,7 +16,7 @@ class _SilentLgbmLogger:
 
 
 # LightGBM shares one process-wide logger across classifiers and regressors.
-_lgb.register_logger(_SilentLgbmLogger())  # ty: ignore[unresolved-attribute]
+_lgb.register_logger(SilentLgbmLogger())  # ty: ignore[unresolved-attribute]
 
 
 def resolve_sampling_frequency(params: dict[str, Any]) -> dict[str, Any]:

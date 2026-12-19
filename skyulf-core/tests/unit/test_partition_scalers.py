@@ -1,5 +1,7 @@
 """Fitted affine scaling must remain immutable across independent pandas workers."""
 
+from inspect import signature
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -9,6 +11,17 @@ from skyulf.data.dataset import SplitDataset
 from skyulf.inference.fitted_pipeline import load_pipeline, predict_pipeline, save_pipeline
 from skyulf.inference.partition_safety import require_partition_safe_pipeline
 from skyulf.pipeline import SkyulfPipeline
+from skyulf.preprocessing.base import BaseApplier
+from skyulf.preprocessing.scaling.normalizer import NormalizerApplier
+from skyulf.preprocessing.scaling.quantile import QuantileTransformerApplier
+
+
+@pytest.mark.parametrize("applier", [NormalizerApplier, QuantileTransformerApplier])
+def test_scaler_apply_contract(applier):
+    """Callers inspecting an applier must see the same arguments as BaseApplier."""
+    assert tuple(signature(applier.apply).parameters) == tuple(
+        signature(BaseApplier.apply).parameters
+    )
 
 
 @pytest.fixture

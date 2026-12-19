@@ -348,10 +348,12 @@ class MultivariateMixin(_AnalyzerState):
             {
                 "feature": col,
                 "value": val,
-                "median": medians.get(col, 0),
+                "median": medians[col],
+                # Polars may return a float median for a Decimal column. Keep
+                # the original values and project only the percentage calculation.
                 "diff_pct": (
-                    abs((val - medians.get(col, 0)) / medians.get(col, 1)) * 100
-                    if medians.get(col, 0) != 0
+                    abs((float(val) - float(medians[col])) / float(medians[col])) * 100
+                    if medians[col] != 0
                     else 0
                 ),
             }
