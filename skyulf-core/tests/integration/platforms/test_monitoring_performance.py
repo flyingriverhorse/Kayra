@@ -28,6 +28,95 @@ def policy():
     }
 
 
+@pytest.mark.parametrize("engine", ["local", "spark"])
+@pytest.mark.parametrize(
+    ("initial", "outcome", "expected"),
+    [
+        ("healthy", "error", "degraded"),
+        ("drift", "error", "drift"),
+        ("no_data", "error", "no_data"),
+        ("healthy", "awaiting", "healthy"),
+        ("healthy", "disabled", "healthy"),
+    ],
+)
+def test_performance_error_prevents_healthy_summary(
+    monkeypatch, engine, initial, outcome, expected
+):
+    """Broken policy reads must be visible without turning late labels into feature drift."""
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from skyulf.integrations.databricks.observability.monitoring import (
+        monitoring,
+        monitoring_output,
+        monitoring_performance,
+    )
+    from skyulf.integrations.databricks.observability.monitoring.monitoring_config import (
+        MonitorConfig,
+    )
+    from skyulf.integrations.databricks.observability.monitoring.spark import (
+        spark_monitoring_metrics,
+        spark_monitoring_reference,
+    )
+
+    config = MonitorConfig(
+        environment="test",
+        project="demo",
+        model_name="cat.models.model",
+        model_version="2",
+        source_table="cat.data.source",
+        prediction_table="cat.data.predictions",
+        label_table="cat.data.labels",
+        result_available_at_column="available",
+        execution_engine=engine,
+        reference_namespace="cat.monitoring" if engine == "spark" else None,
+        performance_policy=policy() if outcome != "disabled" else {"mode": "off"},
+    )
+    now = datetime(2026, 10, 5, 12, tzinfo=UTC)
+    saved = SimpleNamespace(
+        manifest=SimpleNamespace(
+            input_columns=["x"], task="regression", classes=[], classification_probabilities=False
+        )
+    )
+    spec = SimpleNamespace(target_column="y")
+    loader = Mock(return_value=(saved, spec, None, {"model_version": "2"}))
+    metrics = [{"category": "drift", "status": "measured", "has_issue": initial == "drift"}]
+    builder = Mock(return_value={"status": initial, "metrics": metrics})
+    monkeypatch.setattr(monitoring, "load_monitoring_reference", loader)
+    monkeypatch.setattr(spark_monitoring_reference, "load_spark_monitoring_reference", loader)
+    monkeypatch.setattr(monitoring_metrics, "build_monitoring_report", builder)
+    monkeypatch.setattr(spark_monitoring_metrics, "build_spark_monitoring_report", builder)
+    readers = (Mock(return_value=(None, None, {}, now)), Mock(return_value=(None, {})), ("id",))
+    monkeypatch.setattr(monitoring, "observation_readers", Mock(return_value=readers))
+    monkeypatch.setattr(monitoring, "_log_observation", Mock(return_value=None))
+    read = Mock(return_value={"status": "unavailable", "reason": "awaiting_labels"})
+    if outcome == "error":
+        read.side_effect = PermissionError("restricted snapshot")
+    monkeypatch.setattr(monitoring_performance, "observe_performance", read)
+    row = monitoring.observe_model(
+        None,
+        config,
+        as_of=now,
+        window_start=now - timedelta(days=1),
+        window_end=now,
+        tracking_uri=None,
+        registry_uri=None,
+        experiment_name=None,
+        namespace="cat.monitoring",
+    )
+    report = json.loads(row["report_json"])
+    assert report["status"] == row["status"] == expected
+    assert report["metrics"] == metrics
+    assert read.call_count == int(outcome != "disabled")
+    if outcome == "error":
+        assert report["performance"]["action"] == "none"
+        assert report["performance"]["status"] == "unavailable"
+    assert monitoring_output._report_result(row)["drift_status"] == (
+        "detected" if initial == "drift" else "not_detected"
+    )
+
+
 def test_performance_measurement_joins_mature_labels_and_excludes_unscored_rows():
     """Coverage and error must describe eligible keyed outcomes, not row order."""
     now = datetime(2026, 10, 5, tzinfo=UTC)

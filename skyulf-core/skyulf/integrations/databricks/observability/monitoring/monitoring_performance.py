@@ -290,6 +290,7 @@ def observe_performance_safely(
         )
     except Exception as error:  # noqa: BLE001 - persist independent external-read failures
         result = unavailable_performance(config, now, str(error)[:500], reference["model_version"])
+        result["evaluation_failed"] = True
         if window_end is not None:
             start, end = selected_performance_window(now, policy, window_end)
             result.update(window_start=start.isoformat(), window_end=end.isoformat())

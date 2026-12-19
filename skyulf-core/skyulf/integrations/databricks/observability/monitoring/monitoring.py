@@ -112,6 +112,11 @@ def observe_model(
             spark, namespace, config, artifact, spec, evidence, as_of
         )
         evidence["performance"] = report["performance"]
+        if report["performance"].get("evaluation_failed") and report["status"] == "healthy":
+            report["status"] = "degraded"
+            report.setdefault("notes", []).append(
+                "Performance evaluation failed. Drift measurements remain available."
+            )
     row = result_row(
         config, version, as_of, window_start, window_end, report, evidence, observed_at=observed_at
     )
