@@ -5,6 +5,7 @@ import json
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -430,18 +431,31 @@ def _empty_link(status: str) -> dict:
     return {"run_id": None, "experiment_id": None, "dataset_digest": None, "inputs_status": status}
 
 
+@dataclass
+class _InputSource:
+    """Share one verified dataset document within a single observation."""
+
+    saved: dict
+
+    @cached_property
+    def digest(self) -> str:
+        """Hash only when an actual native input needs verification."""
+        return hashlib.sha256(_json(self.saved).encode("utf-8")).hexdigest()
+
+
 def _input_links(capture: _Capture, saved: dict) -> dict:
     """Prefer the owning run, then the verified winning child when parent Inputs were not copied."""
-    links = _run_inputs(capture.run, capture.model.run_id, saved)
+    source = _InputSource(saved)
+    links = _run_inputs(capture.run, capture.model.run_id, source)
     if capture.winner is not None:
-        child_links = _run_inputs(capture.winner, capture.winner.info.run_id, saved)
+        child_links = _run_inputs(capture.winner, capture.winner.info.run_id, source)
         for role, link in links.items():
             if link["inputs_status"] == "not_recorded":
                 links[role] = child_links[role]
     return links
 
 
-def _run_inputs(run: Any, expected: str, saved: dict) -> dict:
+def _run_inputs(run: Any, expected: str, provenance: _InputSource) -> dict:
     """Keep native Input availability independent from valid saved dataset provenance."""
     roles = ("training", "holdout")
     if run is None:
@@ -453,12 +467,12 @@ def _run_inputs(run: Any, expected: str, saved: dict) -> dict:
         inputs = run.inputs.dataset_inputs
         if len(inputs) > _MAX_LIST_ENTRIES:
             return {role: _empty_link("invalid") for role in roles}
-        return {role: _role_input(inputs, role, info, saved) for role in roles}
+        return {role: _role_input(inputs, role, info, provenance) for role in roles}
     except Exception:  # noqa: BLE001 - native Input navigation is optional metadata
         return {role: _empty_link("invalid") for role in roles}
 
 
-def _role_input(inputs: list, role: str, info: dict, saved: dict) -> dict:
+def _role_input(inputs: list, role: str, info: dict, provenance: _InputSource) -> dict:
     """Reject duplicate or mismatched native Inputs for one concrete population."""
     matches = [
         item
@@ -471,7 +485,7 @@ def _role_input(inputs: list, role: str, info: dict, saved: dict) -> dict:
         if len(matches) != 1:
             _invalid()
         dataset = matches[0].dataset
-        _validate_input(dataset, role, saved)
+        _validate_input(dataset, role, provenance)
         return {
             "run_id": info["run_id"],
             "experiment_id": info["experiment_id"],
@@ -482,12 +496,13 @@ def _role_input(inputs: list, role: str, info: dict, saved: dict) -> dict:
         return _empty_link("invalid")
 
 
-def _validate_input(dataset: Any, role: str, saved: dict) -> None:
+def _validate_input(dataset: Any, role: str, provenance: _InputSource) -> None:
     """Bind native dataset links to source version, both table identities and saved derivation."""
+    saved = provenance.saved
     spec = saved["training_spec"]
     source = _parse(dataset.source)
     skyulf = source["skyulf"]
-    provenance_digest = hashlib.sha256(_json(saved).encode("utf-8")).hexdigest()
+    provenance_digest = provenance.digest
     checks = (
         dataset.source_type == "delta_table",
         dataset.name == f"{spec['table']}@{spec['version']}/{role}",

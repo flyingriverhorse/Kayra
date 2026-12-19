@@ -252,6 +252,33 @@ def test_dataset_links_require_real_inputs_and_preserve_version_zero(evidence):
     assert rows[0]["inputs_status"] == "not_recorded"
 
 
+@pytest.mark.parametrize("fallback", [False, True])
+def test_native_links_share_provenance_per_capture(evidence, monkeypatch, fallback):
+    """Check both populations against one digest without reusing it across observations."""
+    from skyulf.integrations.databricks.observability.monitoring import monitoring_training
+
+    _native_inputs(evidence[3], evidence[6])
+    if fallback:
+        _competition(evidence)
+        _native_inputs(evidence[0].runs["winner"], evidence[6])
+        evidence[3].inputs.dataset_inputs.pop()
+    serialize = monitoring_training._json
+    reads = []
+
+    def track(value):
+        """Count only full saved dataset documents, excluding parameter previews."""
+        if value == evidence[6]:
+            reads.append(value)
+        return serialize(value)
+
+    monkeypatch.setattr(monitoring_training, "_json", track)
+    for count in (1, 2):
+        rows = _capture(evidence)["datasets"]["rows"]
+        assert [row["inputs_status"] for row in rows] == ["recorded", "recorded"]
+        assert [row["run_id"] for row in rows] == ["parent", "winner" if fallback else "parent"]
+        assert len(reads) == count
+
+
 def test_real_parent_inputs_bind_to_the_saved_source(evidence):
     """A matching native Input yields the actual run link and native dataset digest."""
     _native_inputs(evidence[3], evidence[6])
