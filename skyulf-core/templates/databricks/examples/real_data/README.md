@@ -216,18 +216,26 @@ already ships in each project; publish one dashboard per isolated monitoring
 schema, or deliberately choose one shared monitoring store for a production
 installation.
 
-To let each example own its dashboard, copy the commented `create` example in
-that project's `deployment/monitoring.yml` under `test`, set an existing SQL
-warehouse ID, then validate and deploy the Bundle again:
+For `diagnostic_single` and `bike_demand_set`, open `deployment/targets.yml`
+and find the commented `Example: create dashboard` block. Merge its variables
+and resources into the existing `test` target and set an existing SQL
+warehouse ID. Keep the existing target settings and job tasks.
+
+For `air_quality_no2`, use the dashboard for the shared monitoring store.
+Set `monitoring_dashboard_url` under `targets.test.variables` in
+`deployment/targets.yml` to its published HTTPS URL.
+
+After editing the target, validate and deploy the Bundle again.
 
 ```powershell
 databricks bundle validate --strict -t test --profile YOUR_PROFILE
 databricks bundle deploy -t test --profile YOUR_PROFILE
 ```
 
-The generated monitoring job then refreshes its published dashboard after an
-observation. Training and lineage describe the saved model; drift and performance
-describe actual scored populations. Online serving describes captured requests.
+The dashboard creation block adds refresh tasks to the monitoring job.
+Setting the URL alone provides a link to the shared dashboard.
+Training and lineage describe the saved model. Drift and performance describe
+actual scored populations. Online serving describes captured requests.
 Batch and endpoint monitoring are separate contexts under the same model/version.
 
 ## Regenerate the prepared files
