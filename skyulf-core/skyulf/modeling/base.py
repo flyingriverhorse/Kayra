@@ -759,6 +759,7 @@ class StatefulEstimator:
         """Return the export payload and, for unmodified sklearn output, the metric input."""
         if problem_type != "classification":
             return None, None
+        from ._tuning.engine import TuningApplier  # noqa: PLC0415 - imports the base classes
         from .sklearn_wrapper import SklearnApplier  # noqa: PLC0415 - imports the base classes
 
         predict_proba = self.applier.predict_proba
@@ -768,6 +769,14 @@ class StatefulEstimator:
         values = frame.to_numpy()
         payload = {"classes": frame.columns.tolist(), "values": values.tolist()}
         # A custom applier can round or reorder probabilities for export.
+        # The standard tuner forwards the base matrix unchanged. Split metadata
+        # has already been excluded by _evaluation_features for both paths.
+        if (
+            isinstance(self.applier, TuningApplier)
+            and getattr(predict_proba, "__self__", None) is self.applier
+            and getattr(predict_proba, "__func__", None) is TuningApplier.predict_proba
+        ):
+            predict_proba = self.applier.base_applier.predict_proba
         direct = getattr(predict_proba, "__func__", None) is SklearnApplier.predict_proba
         return payload, values if direct else None
 
