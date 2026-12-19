@@ -240,7 +240,10 @@ def test_inventory_reads_other_repositories_without_file_input(monkeypatch):
     rows = [store.inventory_row(item, datetime.now(UTC)) for item in (first, second)]
     spark.table.return_value.select.return_value.limit.return_value.collect.return_value = rows
     monkeypatch.setattr(store, "ensure_owned_object", lambda *args: True)
+    encode = Mock(wraps=store._json)
+    monkeypatch.setattr(store, "_json", encode)
     loaded = store.load_enrolled_models(spark, "ops.monitoring", max_models=2)
+    encode.assert_not_called()
     assert [item["model_name"] for item in loaded] == [first.model_name, second.model_name]
     assert loaded[1]["enabled"] is False
 

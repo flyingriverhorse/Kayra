@@ -43,8 +43,13 @@ RESULT_SCHEMA = (
 
 def inventory_row(config: MonitorConfig, now: datetime) -> dict[str, Any]:
     """Keep an enrolled model visible even before its first successful measurement."""
-    catalog, schema, _ = config.model_name.split(".")
     payload = config.payload()
+    return {**_inventory_fields(config, payload), "config_json": _json(payload), "updated_at": now}
+
+
+def _inventory_fields(config: MonitorConfig, payload: dict) -> dict[str, Any]:
+    """Build the identity and controls checked on reads without re-encoding stored JSON."""
+    catalog, schema, _ = config.model_name.split(".")
     selection = (
         f"version:{config.model_version}" if config.model_version else f"alias:{config.model_alias}"
     )
@@ -59,8 +64,6 @@ def inventory_row(config: MonitorConfig, now: datetime) -> dict[str, Any]:
         "expected_interval_hours": float(config.expected_interval_hours),
         "enabled": config.enabled,
         "config_digest": json_digest(payload),
-        "config_json": _json(payload),
-        "updated_at": now,
     }
 
 
@@ -458,9 +461,8 @@ def _inventory_config(row: Any, scope: tuple[str, str] | None = None) -> Monitor
     if "_activation_started_ms" in payload:
         validate_activation_order(payload.pop("_activation_started_ms"))
     config = MonitorConfig.from_dict(payload)
-    expected = inventory_row(config, datetime.now(UTC))
-    checked = set(expected) - {"updated_at", "config_json"}
-    mismatches = {key for key in checked if row[key] != expected[key]}
+    expected = _inventory_fields(config, config.payload())
+    mismatches = {key for key, value in expected.items() if row[key] != value}
     if mismatches:
         controls = {"config_digest", "enabled", "expected_interval_hours"}
         if (

@@ -36,6 +36,55 @@ class StrictUnityCatalogTags:
         self.mutations.append((key, None))
 
 
+def test_retry_reuses_chunks_but_still_publishes_manifest_last():
+    """Unchanged evidence must keep the permission check before a pending marker."""
+    client = StrictUnityCatalogTags({"owner": "keep"})
+    payload = {"format": 1, "text": "x" * 1500}
+    write_alias_intent(client, "model", "7", payload, set())
+    assert len(client.mutations) == 7
+    client.mutations.clear()
+    write_alias_intent(client, "model", "7", payload, set())
+    assert [key for key, _ in client.mutations] == ["alias_intent"]
+
+    client.mutations.clear()
+    changed = {"format": 1, "text": "x" * 1499 + "y"}
+    write_alias_intent(client, "model", "7", changed, set())
+    assert [key for key, _ in client.mutations] == ["alias_intent_0005", "alias_intent"]
+    assert client.tags["owner"] == "keep"
+    assert read_alias_intent(client.tags) == changed
+
+
+def test_identical_intent_still_requires_version_write_access(monkeypatch):
+    """A read-only registry client must not reuse evidence as permission to publish."""
+    client = StrictUnityCatalogTags()
+    payload = {"format": 1, "text": "retry"}
+    write_alias_intent(client, "model", "7", payload, set())
+
+    def denied(name, version, key, value):
+        """Refuse the same version's final marker."""
+        assert (name, version, key) == ("model", "7", "alias_intent")
+        raise PermissionError("read-only version")
+
+    monkeypatch.setattr(client, "set_model_version_tag", denied)
+    with pytest.raises(PermissionError, match="read-only"):
+        write_alias_intent(client, "model", "7", payload, set())
+
+
+def test_retry_checks_fresh_chunks_and_cleanup(monkeypatch):
+    """Silent tag deletion failures must not strand stale reserved chunks on retry."""
+    client = StrictUnityCatalogTags()
+    payload = {"format": 1, "text": "retry"}
+    write_alias_intent(client, "model", "7", payload, set())
+    client.tags["alias_intent_0001"] = "|stale|"
+    with monkeypatch.context() as patch:
+        patch.setattr(client, "delete_model_version_tag", lambda *args: None)
+        with pytest.raises(ValueError, match="durably verified"):
+            write_alias_intent(client, "model", "7", payload, set())
+    write_alias_intent(client, "model", "7", payload, set())
+    assert "alias_intent_0001" not in client.tags
+    assert read_alias_intent(client.tags) == payload
+
+
 def _raw(payload):
     """Build canonical legacy JSON independently of the storage implementation."""
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
