@@ -788,4 +788,5 @@ def _preflight_nested_weights(
         return
     for train, _ in outer.split(X, y):
         inner = _build_kfold_splitter(problem_type, folds, shuffle, seed)
-        preflight_weights(take_weights(weights, train), inner, X[train], y[train])
+        # Both inner K-fold splitters need only a row count and the aligned labels.
+        preflight_weights(take_weights(weights, train), inner, train, y[train])

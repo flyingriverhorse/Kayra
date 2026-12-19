@@ -25,6 +25,27 @@ def regression_rows() -> tuple[pd.DataFrame, pd.Series]:
     return X, y
 
 
+@pytest.mark.parametrize("problem", ["regression", "classification"])
+def test_nested_weight_checks_do_not_copy_feature_matrices(problem):
+    """Preflight needs only row positions and labels, even for wide training frames."""
+    from skyulf.modeling.cross_validation import _preflight_nested_weights
+
+    class UnsliceableFeatures(np.ndarray):
+        """Fail on a materialized feature subset during weight-only validation."""
+
+        def __getitem__(self, key):
+            """Prevent allocating a disposable outer training matrix."""
+            raise AssertionError("Weight checks must not copy feature subsets")
+
+    X = np.empty((12, 4)).view(UnsliceableFeatures)
+    y = np.tile([0, 1], 6)
+    weights = np.ones(12)
+    _preflight_nested_weights(weights, KFold(3), X, y, problem, 2, False, 11)
+    weights[8:] = 0
+    with pytest.raises(ValueError, match="positive"):
+        _preflight_nested_weights(weights, KFold(3), X, y, problem, 2, False, 11)
+
+
 @pytest.mark.parametrize("strategy", ["grid", "random"])
 def test_nested_replays_without_discarded_splitters_or_full_frames(monkeypatch, strategy):
     """Verified folds already carry every index needed by both candidate searches."""
