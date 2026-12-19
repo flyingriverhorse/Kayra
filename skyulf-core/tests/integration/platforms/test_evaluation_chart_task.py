@@ -21,6 +21,23 @@ from skyulf.integrations.databricks.jobs.evaluation_chart_task import (
 )
 
 
+@pytest.mark.parametrize("field", ["reference", "output"])
+def test_charts_reject_invalid_json_before_publishing(monkeypatch, field):
+    """A failed chart report must not hand downstream tasks a reference."""
+    from skyulf.integrations.databricks.jobs import evaluation_chart_task as charts
+
+    outcome = Mock(output={"status": "disabled"}, reference={"phase": "generate_charts"})
+    getattr(outcome, field)["invalid"] = float("nan")
+    monkeypatch.setattr(charts, "lifecycle_widget_context", lambda _: {})
+    monkeypatch.setattr(charts, "LifecycleContext", Mock())
+    monkeypatch.setattr(charts, "saved_notebook_request", lambda _: {})
+    monkeypatch.setattr(charts, "generate_evaluation_charts", Mock(return_value=outcome))
+    dbutils = Mock()
+    with pytest.raises(ValueError, match="JSON"):
+        run_evaluation_charts_notebook(dbutils)
+    dbutils.jobs.taskValues.set.assert_not_called()
+
+
 def _evaluated(staged, competition=False, enabled=True):
     """Use real staged fit/registration/comparison without changing the test source snapshot."""
     from skyulf.integrations.databricks.jobs.training.training_nodes import run_competition_training

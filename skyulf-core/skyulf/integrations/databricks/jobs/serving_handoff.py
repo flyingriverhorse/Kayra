@@ -5,6 +5,7 @@ import re
 from typing import Any
 
 from ..projects.yaml_config import read_yaml_mapping
+from .shared.task_values import publish_task_values
 
 
 def _automatic_serving_enabled(values: dict[str, str]) -> bool:
@@ -63,24 +64,31 @@ def serving_transition(receipt: dict[str, Any] | None, *, model_name: str) -> st
     return "" if receipt.get("prior_version") == version else version
 
 
-def publish_serving_handoff(
-    dbutils: Any, receipt: dict[str, Any] | None, values: dict[str, str]
-) -> None:
-    """Set child-job values without making cloud calls or changing the score policy.
+def serving_task_values(receipt: dict[str, Any] | None, values: dict[str, str]) -> dict[str, Any]:
+    """Resolve the endpoint transition before publishing any sibling task values.
 
     Old projects have no serving deployment contract and remain inert. Manual
     endpoint runs are independent; automatic handoff follows serving.yml in every target.
     """
     if values.get("deployed_serving_endpoint") != "true":
-        return
+        return {}
     settings = active_serving_settings(values)
     version = (
         "" if settings is None else serving_transition(receipt, model_name=settings["model_name"])
     )
-    dbutils.jobs.taskValues.set(key="serving_requested", value=bool(version))
-    dbutils.jobs.taskValues.set(key="serving_model_version", value=version)
     event_id = receipt.get("event_id", "") if version and receipt is not None else ""
-    dbutils.jobs.taskValues.set(key="serving_event_id", value=event_id)
+    return {
+        "serving_model_version": version,
+        "serving_event_id": event_id,
+        "serving_requested": bool(version),
+    }
+
+
+def publish_serving_handoff(
+    dbutils: Any, receipt: dict[str, Any] | None, values: dict[str, str]
+) -> None:
+    """Publish the transition identity before enabling the serving task."""
+    publish_task_values(dbutils, serving_task_values(receipt, values))
 
 
 def submit_serving_run(client: Any, values: dict[str, str]) -> dict[str, Any]:

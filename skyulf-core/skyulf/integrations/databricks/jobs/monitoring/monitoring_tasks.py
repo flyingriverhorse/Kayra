@@ -28,6 +28,7 @@ from ..shared.job_runtime import (
 )
 from ..shared.notebook_diagnostics import result_summary
 from ..shared.reference_mutations import enrollment_reference_holder
+from ..shared.task_values import publish_task_values
 
 
 def deployment_store(values: dict[str, str], *, expected_phase: str = "result") -> PhaseStore:
@@ -129,8 +130,7 @@ def prepare_scoring_monitoring_notebook(dbutils: Any) -> dict:
     if _empty_scoring_request(request, configs):
         return {"status": "no_new_predictions"}
     serialized = json.dumps(request, sort_keys=True, allow_nan=False)
-    dbutils.jobs.taskValues.set(key="monitoring_request_json", value=serialized)
-    dbutils.jobs.taskValues.set(key="monitoring_ready", value=True)
+    publish_task_values(dbutils, {"monitoring_request_json": serialized, "monitoring_ready": True})
     return {"status": "ready"}
 
 

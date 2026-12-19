@@ -26,9 +26,10 @@ from ...observability.monitoring.monitoring_registration import (
 )
 from ...projects.workflow_config import validate_deployed_contract, validate_workflow_config
 from ...projects.yaml_config import WorkflowFiles
-from ..serving_handoff import active_serving_settings, publish_serving_handoff
+from ..serving_handoff import active_serving_settings, serving_task_values
 from .job_output import render_bundle_output, render_lifecycle_output
 from .notebook_diagnostics import result_summary
+from .task_values import publish_task_values
 
 OPERATOR_FIELDS = {
     "candidate_version",
@@ -307,11 +308,10 @@ def notebook_output(
 ) -> str:
     """Validate the machine result before releasing task values or a serving handoff."""
     output = json.dumps(payload, default=str, allow_nan=False)
-    if task_values:
-        for key, value in task_values.items():
-            dbutils.jobs.taskValues.set(key=key, value=value)
+    values = task_values or {}
     if serving_handoff is not None:
-        publish_serving_handoff(dbutils, *serving_handoff)
+        values = values | serving_task_values(*serving_handoff)
+    publish_task_values(dbutils, values)
     if display_html is not None:
         try:
             display_html(render(payload))

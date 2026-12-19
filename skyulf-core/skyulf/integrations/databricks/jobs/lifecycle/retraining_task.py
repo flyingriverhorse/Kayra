@@ -19,6 +19,7 @@ from ...observability.monitoring.monitoring_registration import monitoring_desti
 from ...observability.monitoring.monitoring_store import load_project_monitors
 from ..shared.job_output import output_table
 from ..shared.job_runtime import read_notebook_config
+from ..shared.task_values import publish_task_values
 
 
 def retraining_policy(values: dict[str, str]) -> dict:
@@ -343,7 +344,7 @@ def run_retraining_notebook(
     result: dict = {"status": "disabled"}
     if policy["mode"] == "retrain":
         result = _run_enabled(spark, dbutils, workspace, values, policy)
-    dbutils.jobs.taskValues.set(key="retraining_result", value=result)
+    publish_task_values(dbutils, {"retraining_result": result})
     if display_html is not None:
         display_html(
             "<h2>Retraining after drift or performance degradation</h2>"
@@ -413,8 +414,9 @@ def run_retraining_check_notebook(
     result: dict = {"status": "disabled"}
     if policy["mode"] == "retrain":
         result = _run_enabled(spark, dbutils, workspace, values, policy, preview_only=True)
-    dbutils.jobs.taskValues.set(key="retraining_needed", value=result["status"] == "ready")
-    dbutils.jobs.taskValues.set(key="retraining_check", value=result)
+    publish_task_values(
+        dbutils, {"retraining_check": result, "retraining_needed": result["status"] == "ready"}
+    )
     if display_html is not None:
         rows = [
             (item["model_name"], item["status"], item.get("changed_rows", ""))

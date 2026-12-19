@@ -2,6 +2,7 @@
 
 import json
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -38,6 +39,45 @@ def test_notebook_summary_preserves_original_json_and_task_values(capsys):
     visible = capsys.readouterr().out
     assert json.loads(output) == payload
     assert "Model name: catalog.schema.risk" in visible and '"tuning"' not in visible
+
+
+@pytest.mark.parametrize("value", [float("nan"), "x" * 49151], ids=["invalid", "oversize"])
+def test_handoff_checks_all_values_before_first_write(value):
+    """A later invalid task value must not leave the first one published."""
+    from skyulf.integrations.databricks.jobs.shared.job_runtime import notebook_output
+
+    dbutils = Mock()
+    with pytest.raises(ValueError, match="JSON|48 KiB"):
+        notebook_output(
+            {},
+            dbutils,
+            render=str,
+            display_html=None,
+            exit_notebook=False,
+            task_values={"score_requested": True, "reference_json": value},
+        )
+    dbutils.jobs.taskValues.set.assert_not_called()
+
+
+def test_handoff_checks_serving_receipt_before_publishing_scores(monkeypatch):
+    """A mismatched champion receipt cannot release a sibling score request."""
+    from skyulf.integrations.databricks.jobs import serving_handoff
+    from skyulf.integrations.databricks.jobs.shared.job_runtime import notebook_output
+
+    monkeypatch.setattr(serving_handoff, "active_serving_settings", lambda _: {"model_name": "a"})
+    dbutils = Mock()
+    receipt = {"kind": "promotion", "alias": "champion", "model_name": "b"}
+    with pytest.raises(ValueError, match="champion transition"):
+        notebook_output(
+            {},
+            dbutils,
+            render=str,
+            display_html=None,
+            exit_notebook=False,
+            task_values={"score_requested": True},
+            serving_handoff=(receipt, {"deployed_serving_endpoint": "true"}),
+        )
+    dbutils.jobs.taskValues.set.assert_not_called()
 
 
 def test_failure_context_keeps_original_exception_and_source(capsys):
@@ -88,7 +128,6 @@ def test_success_context_reports_elapsed_time(capsys):
 
 def test_task_progress_flushes_before_slow_work(monkeypatch):
     """Operators must see the last started stage while a remote call is still pending."""
-    from unittest.mock import Mock
 
     from skyulf.integrations.databricks.jobs.shared.notebook_diagnostics import notebook_task
 
@@ -103,7 +142,6 @@ def test_generated_training_notebook_identifies_failure_without_exiting(monkeypa
     """The actual deployed entrypoint must wire diagnostics before any task execution."""
     import runpy
     from pathlib import Path
-    from unittest.mock import Mock
 
     from skyulf.integrations.databricks.jobs.shared import job_runtime
 
@@ -161,7 +199,6 @@ def test_non_json_result_values_keep_existing_string_serialization(capsys):
 @pytest.mark.parametrize("phase", ["initialize", "complete", "branch", "legacy", "report"])
 def test_invalid_notebook_json_never_publishes_task_values(monkeypatch, phase):
     """A nonfinite result must not release a reference or trigger a child job."""
-    from unittest.mock import Mock
 
     from skyulf.integrations.databricks.jobs.lifecycle import lifecycle_tasks
     from skyulf.integrations.databricks.jobs.shared import job_runtime
@@ -211,7 +248,6 @@ def test_invalid_notebook_json_never_publishes_task_values(monkeypatch, phase):
 
 def test_summary_failure_cannot_fail_completed_task(monkeypatch, capsys):
     """A presentation bug must fall back to the unchanged successful JSON result."""
-    from unittest.mock import Mock
 
     from skyulf.integrations.databricks.jobs.shared import job_runtime
 

@@ -7,6 +7,7 @@ from ..lifecycle._lifecycle_state import LifecycleContext, LifecyclePhaseResult,
 from ..observability.charts.evaluation_chart_data import branch_chart_settings, chart_settings
 from ..observability.charts.evaluation_chart_runs import chart_run
 from .shared.job_runtime import lifecycle_widget_context, saved_notebook_request
+from .shared.task_values import publish_task_values
 
 
 def generate_evaluation_charts(
@@ -169,8 +170,9 @@ def run_evaluation_charts_notebook(dbutils: Any) -> str:
         context=LifecycleContext(**lifecycle_widget_context(values)),
         **saved_notebook_request(values),
     )
-    dbutils.jobs.taskValues.set(
-        key="reference_json", value=json.dumps(outcome.reference, sort_keys=True)
-    )
-    print(render_chart_report(outcome.output, workspace_host=values.get("workspace_host", "")))
-    return json.dumps(outcome.output, default=str, allow_nan=False)
+    output = json.dumps(outcome.output, default=str, allow_nan=False)
+    reference = json.dumps(outcome.reference, sort_keys=True, allow_nan=False)
+    report = render_chart_report(outcome.output, workspace_host=values.get("workspace_host", ""))
+    publish_task_values(dbutils, {"reference_json": reference})
+    print(report)
+    return output
