@@ -204,12 +204,7 @@ def calculate_classification_metrics(
         "accuracy": float(accuracy_score(y_arr, predictions)),
         "balanced_accuracy": float(balanced_accuracy_score(y_arr, predictions)),
     }
-    precision, recall, f1, _ = sklearn_metrics.precision_recall_fscore_support(
-        y_arr, predictions, average="weighted", zero_division=0
-    )
-    metrics["precision_weighted"] = float(precision)
-    metrics["recall_weighted"] = float(recall)
-    metrics["f1_weighted"] = float(f1)
+    _add_precision_recall_f1(metrics, y_arr, predictions, average="weighted")
     metrics["matthews_corrcoef"] = float(matthews_corrcoef(y_arr, predictions))
 
     _add_binary_unweighted_metrics(metrics, model, y_arr, predictions, omitted_metrics)
@@ -238,6 +233,19 @@ def calculate_classification_metrics(
     return metrics
 
 
+def _add_precision_recall_f1(
+    metrics: dict[str, float], y_arr: Any, predictions: Any, *, average: str, pos_label: Any = 1
+) -> None:
+    """Count classes once for the three scores with the same averaging policy."""
+    precision, recall, f1, _ = sklearn_metrics.precision_recall_fscore_support(
+        y_arr, predictions, average=average, pos_label=pos_label, zero_division=0
+    )
+    suffix = "_weighted" if average == "weighted" else ""
+    metrics["precision" + suffix] = float(precision)
+    metrics["recall" + suffix] = float(recall)
+    metrics["f1" + suffix] = float(f1)
+
+
 def _add_binary_unweighted_metrics(
     metrics: dict[str, float],
     model: Any,
@@ -250,8 +258,8 @@ def _add_binary_unweighted_metrics(
     Determines the actual positive-class label rather than relying on sklearn's default
     pos_label=1, which raises for non-{0,1} binary labels (e.g. "yes"/"no", {1,2}, {-1,1})
     — mirrors the pos_label resolution already used in _evaluation/classification.py.
-    No-op outside binary classification; each metric is computed in isolation and a
-    failure omits only that metric (with a warning).
+    No-op outside binary classification. If the combined pass fails, retry each
+    score individually so only the unavailable metrics are omitted and logged.
     """
     try:
         unique_classes = np.unique(y_arr)
@@ -271,22 +279,25 @@ def _add_binary_unweighted_metrics(
         if len(unique_classes) != 2:
             return
         pos_label = unique_classes[1]
-    for key, scorer in (
-        ("precision", precision_score),
-        ("recall", recall_score),
-        ("f1", f1_score),
-    ):
-        _try_add_metric(
-            metrics,
-            key,
-            scorer,
-            y_arr,
-            predictions,
-            average="binary",
-            pos_label=pos_label,
-            zero_division=0,
-            omitted_metrics=omitted_metrics,
-        )
+    try:
+        _add_precision_recall_f1(metrics, y_arr, predictions, average="binary", pos_label=pos_label)
+    except (ValueError, TypeError, ZeroDivisionError):
+        for key, scorer in (
+            ("precision", precision_score),
+            ("recall", recall_score),
+            ("f1", f1_score),
+        ):
+            _try_add_metric(
+                metrics,
+                key,
+                scorer,
+                y_arr,
+                predictions,
+                average="binary",
+                pos_label=pos_label,
+                zero_division=0,
+                omitted_metrics=omitted_metrics,
+            )
 
 
 def weighted_multiclass_pr_auc(y_arr: Any, proba: Any, classes: Any) -> float:

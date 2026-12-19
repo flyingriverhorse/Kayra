@@ -79,6 +79,19 @@ def test_classification_metrics_f1_weighted_matches_sklearn(binary_data):
     assert metrics["f1_weighted"] == pytest.approx(expected)
 
 
+def test_binary_metrics_share_one_positive_class_pass(monkeypatch):
+    """The model's second class defines all three scores, including reversed string labels."""
+    y = np.array(["yes", "yes", "yes", "no", "no"])
+    predictions = np.array(["no", "no", "yes", "yes", "no"])
+    model = Mock(classes_=np.array(["yes", "no"]))
+    count = Mock(wraps=metrics_mod.sklearn_metrics.precision_recall_fscore_support)
+    monkeypatch.setattr(metrics_mod.sklearn_metrics, "precision_recall_fscore_support", count)
+    result = {}
+    metrics_mod._add_binary_unweighted_metrics(result, model, y, predictions)
+    count.assert_called_once()
+    assert result == {"precision": 1 / 3, "recall": 1 / 2, "f1": 2 / 5}
+
+
 def test_classification_metrics_binary_adds_unweighted_variants(binary_data):
     """Binary classification should include unweighted precision/recall/f1 keys."""
     model, X, y = binary_data
@@ -400,19 +413,23 @@ def test_regression_metrics_mse_matches_sklearn():
 
 
 def test_binary_unweighted_metrics_exception_is_swallowed(monkeypatch, binary_data):
-    """If precision_score raises for the binary block, precision/recall/f1 must be absent."""
+    """A failed shared pass must still retain each independently available binary metric."""
     model, X, y = binary_data
-    original = metrics_mod.precision_score
+    combined = metrics_mod.sklearn_metrics.precision_recall_fscore_support
 
-    def flaky(y_true, y_pred, average="binary", **kwargs):
-        if average == "binary":
+    def flaky(*args, **kwargs):
+        """Simulate a failure specific to the positive class."""
+        if kwargs["average"] == "binary":
             raise ValueError("boom")
-        return original(y_true, y_pred, average=average, **kwargs)
+        return combined(*args, **kwargs)
 
-    monkeypatch.setattr(metrics_mod, "precision_score", flaky)
-    result = calculate_classification_metrics(model, X, y)
+    monkeypatch.setattr(metrics_mod.sklearn_metrics, "precision_recall_fscore_support", flaky)
+    monkeypatch.setattr(metrics_mod, "precision_score", Mock(side_effect=ValueError("boom")))
+    omitted = {}
+    result = calculate_classification_metrics(model, X, y, omitted_metrics=omitted)
     assert "precision" not in result
-    assert "precision_weighted" in result
+    assert omitted == {"precision": "boom"}
+    assert {"precision_weighted", "recall", "f1"} <= result.keys()
 
 
 def test_geometric_mean_score_exception_is_swallowed(monkeypatch, binary_data):
