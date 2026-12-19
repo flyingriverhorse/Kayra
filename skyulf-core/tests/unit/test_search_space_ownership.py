@@ -22,6 +22,30 @@ def isolate_registry_for_mutation_checks(monkeypatch):
     monkeypatch.setattr(_registry, "GRID_SEARCH_SPACES", deepcopy(_registry.GRID_SEARCH_SPACES))
 
 
+@pytest.mark.parametrize("registry_name", ["DEFAULT_SEARCH_SPACES", "GRID_SEARCH_SPACES"])
+@pytest.mark.parametrize(
+    "family",
+    [
+        "svm",
+        "k_neighbors",
+        "gradient_boosting",
+        "adaboost",
+        "xgboost",
+        "stacking",
+        "hist_gradient_boosting",
+        "lgbm",
+    ],
+)
+def test_paired_search_spaces_are_independent(registry_name, family):
+    """Editing a classifier's candidates must not alter its regressor's matching defaults."""
+    spaces = getattr(_registry, registry_name)
+    classifier = spaces["svc" if family == "svm" else f"{family}_classifier"]
+    regressor = spaces["svr" if family == "svm" else f"{family}_regressor"]
+    assert list(classifier.items()) == list(regressor.items())
+    assert classifier is not regressor
+    assert all(classifier[key] is not regressor[key] for key in classifier)
+
+
 @pytest.mark.parametrize("strategy", STRATEGIES)
 @pytest.mark.parametrize("model_key", ["random_forest_classifier", "voting_regressor", "unknown"])
 def test_editing_one_search_space_does_not_change_later_requests(model_key, strategy):

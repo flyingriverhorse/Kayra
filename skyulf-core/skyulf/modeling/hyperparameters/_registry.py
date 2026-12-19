@@ -97,6 +97,13 @@ def get_hyperparameters(model_key: str) -> list[dict[str, Any]]:
     return [p.to_dict() for p in params]
 
 
+def _paired_spaces(
+    classifier: str, regressor: str, **candidates: list[Any]
+) -> dict[str, dict[str, list[Any]]]:
+    """Define matching search spaces once while keeping each model's lists independent."""
+    return {classifier: candidates, regressor: deepcopy(candidates)}
+
+
 # ---------------------------------------------------------------------------
 # Default search spaces
 # Used to populate the UI for Hyperparameter Tuning.
@@ -158,26 +165,20 @@ DEFAULT_SEARCH_SPACES: dict[str, Any] = {
     "linear_regression": {
         "fit_intercept": [True, False],
     },
-    "svc": {
-        "C": [0.1, 1.0, 10.0, 100.0],
-        "kernel": ["linear", "rbf", "poly", "sigmoid"],
-        "gamma": ["scale", "auto"],
-    },
-    "svr": {
-        "C": [0.1, 1.0, 10.0, 100.0],
-        "kernel": ["linear", "rbf", "poly", "sigmoid"],
-        "gamma": ["scale", "auto"],
-    },
-    "k_neighbors_classifier": {
-        "n_neighbors": [3, 5, 7, 9, 11],
-        "weights": ["uniform", "distance"],
-        "algorithm": ["auto", "ball_tree", "kd_tree", "brute"],
-    },
-    "k_neighbors_regressor": {
-        "n_neighbors": [3, 5, 7, 9, 11],
-        "weights": ["uniform", "distance"],
-        "algorithm": ["auto", "ball_tree", "kd_tree", "brute"],
-    },
+    **_paired_spaces(
+        "svc",
+        "svr",
+        C=[0.1, 1.0, 10.0, 100.0],
+        kernel=["linear", "rbf", "poly", "sigmoid"],
+        gamma=["scale", "auto"],
+    ),
+    **_paired_spaces(
+        "k_neighbors_classifier",
+        "k_neighbors_regressor",
+        n_neighbors=[3, 5, 7, 9, 11],
+        weights=["uniform", "distance"],
+        algorithm=["auto", "ball_tree", "kd_tree", "brute"],
+    ),
     "decision_tree_classifier": {
         "max_depth": [None, 3, 5, 10, 20],
         "min_samples_split": [2, 5, 10],
@@ -190,48 +191,33 @@ DEFAULT_SEARCH_SPACES: dict[str, Any] = {
         "min_samples_leaf": [1, 2, 4],
         "criterion": ["squared_error", "friedman_mse", "absolute_error"],
     },
-    "gradient_boosting_classifier": {
-        "n_estimators": [50, 100, 200, 500],
-        "learning_rate": [0.01, 0.05, 0.1, 0.2],
-        "max_depth": [3, 5, 7, 9],
-        "subsample": [0.6, 0.8, 1.0],
-        "min_samples_leaf": [1, 5, 10, 20],
-    },
-    "gradient_boosting_regressor": {
-        "n_estimators": [50, 100, 200, 500],
-        "learning_rate": [0.01, 0.05, 0.1, 0.2],
-        "max_depth": [3, 5, 7, 9],
-        "subsample": [0.6, 0.8, 1.0],
-        "min_samples_leaf": [1, 5, 10, 20],
-    },
-    "adaboost_classifier": {
-        "n_estimators": [50, 100, 200, 500],
-        "learning_rate": [0.01, 0.1, 1.0, 1.5],
-    },
-    "adaboost_regressor": {
-        "n_estimators": [50, 100, 200, 500],
-        "learning_rate": [0.01, 0.1, 1.0, 1.5],
-    },
-    "xgboost_classifier": {
-        "n_estimators": [100, 200, 500, 1000],
-        "max_depth": [3, 5, 7, 9],
-        "learning_rate": [0.01, 0.05, 0.1, 0.3],
-        "subsample": [0.6, 0.8, 1.0],
-        "colsample_bytree": [0.6, 0.8, 1.0],
-        "min_child_weight": [1, 3, 5, 7],
-        "reg_alpha": [0.0, 0.01, 0.1, 1.0],
-        "reg_lambda": [0.1, 1.0, 5.0, 10.0],
-    },
-    "xgboost_regressor": {
-        "n_estimators": [100, 200, 500, 1000],
-        "max_depth": [3, 5, 7, 9],
-        "learning_rate": [0.01, 0.05, 0.1, 0.3],
-        "subsample": [0.6, 0.8, 1.0],
-        "colsample_bytree": [0.6, 0.8, 1.0],
-        "min_child_weight": [1, 3, 5, 7],
-        "reg_alpha": [0.0, 0.01, 0.1, 1.0],
-        "reg_lambda": [0.1, 1.0, 5.0, 10.0],
-    },
+    **_paired_spaces(
+        "gradient_boosting_classifier",
+        "gradient_boosting_regressor",
+        n_estimators=[50, 100, 200, 500],
+        learning_rate=[0.01, 0.05, 0.1, 0.2],
+        max_depth=[3, 5, 7, 9],
+        subsample=[0.6, 0.8, 1.0],
+        min_samples_leaf=[1, 5, 10, 20],
+    ),
+    **_paired_spaces(
+        "adaboost_classifier",
+        "adaboost_regressor",
+        n_estimators=[50, 100, 200, 500],
+        learning_rate=[0.01, 0.1, 1.0, 1.5],
+    ),
+    **_paired_spaces(
+        "xgboost_classifier",
+        "xgboost_regressor",
+        n_estimators=[100, 200, 500, 1000],
+        max_depth=[3, 5, 7, 9],
+        learning_rate=[0.01, 0.05, 0.1, 0.3],
+        subsample=[0.6, 0.8, 1.0],
+        colsample_bytree=[0.6, 0.8, 1.0],
+        min_child_weight=[1, 3, 5, 7],
+        reg_alpha=[0.0, 0.01, 0.1, 1.0],
+        reg_lambda=[0.1, 1.0, 5.0, 10.0],
+    ),
     "gaussian_nb": {
         "var_smoothing": [1e-9, 1e-8, 1e-7, 1e-6],
     },
@@ -253,12 +239,7 @@ DEFAULT_SEARCH_SPACES: dict[str, Any] = {
     },
     # Voting regression tunes the selected learners via build_ensemble_search_space.
     "voting_regressor": {},
-    "stacking_classifier": {
-        "cv": [3, 5, 10],
-    },
-    "stacking_regressor": {
-        "cv": [3, 5, 10],
-    },
+    **_paired_spaces("stacking_classifier", "stacking_regressor", cv=[3, 5, 10]),
     "extra_trees_classifier": {
         "n_estimators": [50, 100, 200, 500],
         "max_depth": [None, 5, 10, 20, 50],
@@ -275,46 +256,30 @@ DEFAULT_SEARCH_SPACES: dict[str, Any] = {
         "criterion": ["squared_error", "absolute_error", "friedman_mse"],
         "bootstrap": [False, True],
     },
-    "hist_gradient_boosting_classifier": {
-        "max_iter": [50, 100, 200, 500],
-        "learning_rate": [0.01, 0.05, 0.1, 0.2],
-        "max_leaf_nodes": [15, 31, 63, 127],
-        "max_depth": [None, 3, 5, 10],
-        "min_samples_leaf": [10, 20, 50, 100],
-        "l2_regularization": [0.0, 0.01, 0.1, 1.0],
-    },
-    "hist_gradient_boosting_regressor": {
-        "max_iter": [50, 100, 200, 500],
-        "learning_rate": [0.01, 0.05, 0.1, 0.2],
-        "max_leaf_nodes": [15, 31, 63, 127],
-        "max_depth": [None, 3, 5, 10],
-        "min_samples_leaf": [10, 20, 50, 100],
-        "l2_regularization": [0.0, 0.01, 0.1, 1.0],
-    },
-    "lgbm_classifier": {
-        "n_estimators": [100, 200, 500, 1000],
-        "num_leaves": [15, 31, 63, 127, 255],
-        "learning_rate": [0.01, 0.05, 0.1, 0.2],
-        "max_depth": [-1, 5, 10, 20],
-        "min_child_samples": [5, 10, 20, 50],
-        "subsample": [0.6, 0.8, 1.0],
-        "colsample_bytree": [0.6, 0.8, 1.0],
-        "reg_alpha": [0.0, 0.01, 0.1, 1.0],
-        "reg_lambda": [0.0, 0.01, 0.1, 1.0],
-        "boosting_type": ["gbdt", "dart", "goss"],
-    },
-    "lgbm_regressor": {
-        "n_estimators": [100, 200, 500, 1000],
-        "num_leaves": [15, 31, 63, 127, 255],
-        "learning_rate": [0.01, 0.05, 0.1, 0.2],
-        "max_depth": [-1, 5, 10, 20],
-        "min_child_samples": [5, 10, 20, 50],
-        "subsample": [0.6, 0.8, 1.0],
-        "colsample_bytree": [0.6, 0.8, 1.0],
-        "reg_alpha": [0.0, 0.01, 0.1, 1.0],
-        "reg_lambda": [0.0, 0.01, 0.1, 1.0],
-        "boosting_type": ["gbdt", "dart", "goss"],
-    },
+    **_paired_spaces(
+        "hist_gradient_boosting_classifier",
+        "hist_gradient_boosting_regressor",
+        max_iter=[50, 100, 200, 500],
+        learning_rate=[0.01, 0.05, 0.1, 0.2],
+        max_leaf_nodes=[15, 31, 63, 127],
+        max_depth=[None, 3, 5, 10],
+        min_samples_leaf=[10, 20, 50, 100],
+        l2_regularization=[0.0, 0.01, 0.1, 1.0],
+    ),
+    **_paired_spaces(
+        "lgbm_classifier",
+        "lgbm_regressor",
+        n_estimators=[100, 200, 500, 1000],
+        num_leaves=[15, 31, 63, 127, 255],
+        learning_rate=[0.01, 0.05, 0.1, 0.2],
+        max_depth=[-1, 5, 10, 20],
+        min_child_samples=[5, 10, 20, 50],
+        subsample=[0.6, 0.8, 1.0],
+        colsample_bytree=[0.6, 0.8, 1.0],
+        reg_alpha=[0.0, 0.01, 0.1, 1.0],
+        reg_lambda=[0.0, 0.01, 0.1, 1.0],
+        boosting_type=["gbdt", "dart", "goss"],
+    ),
     "kmeans": {
         "n_clusters": [2, 3, 5, 8, 10],
         "n_init": [5, 10, 20],
@@ -393,26 +358,20 @@ GRID_SEARCH_SPACES: dict[str, Any] = {
     "linear_regression": {
         "fit_intercept": [True, False],
     },
-    "svc": {
-        "C": [0.1, 1.0, 10.0],
-        "kernel": ["linear", "rbf"],
-        "gamma": ["scale", "auto"],
-    },
-    "svr": {
-        "C": [0.1, 1.0, 10.0],
-        "kernel": ["linear", "rbf"],
-        "gamma": ["scale", "auto"],
-    },
-    "k_neighbors_classifier": {
-        "n_neighbors": [3, 5, 9],
-        "weights": ["uniform", "distance"],
-        "algorithm": ["auto"],
-    },
-    "k_neighbors_regressor": {
-        "n_neighbors": [3, 5, 9],
-        "weights": ["uniform", "distance"],
-        "algorithm": ["auto"],
-    },
+    **_paired_spaces(
+        "svc",
+        "svr",
+        C=[0.1, 1.0, 10.0],
+        kernel=["linear", "rbf"],
+        gamma=["scale", "auto"],
+    ),
+    **_paired_spaces(
+        "k_neighbors_classifier",
+        "k_neighbors_regressor",
+        n_neighbors=[3, 5, 9],
+        weights=["uniform", "distance"],
+        algorithm=["auto"],
+    ),
     "decision_tree_classifier": {
         "max_depth": [5, 10, 20],
         "min_samples_split": [2, 5, 10],
@@ -423,44 +382,31 @@ GRID_SEARCH_SPACES: dict[str, Any] = {
         "min_samples_split": [2, 5, 10],
         "criterion": ["squared_error", "friedman_mse"],
     },
-    "gradient_boosting_classifier": {
-        "n_estimators": [100, 200, 500],
-        "learning_rate": [0.05, 0.1, 0.2],
-        "max_depth": [3, 5],
-        "subsample": [0.8, 1.0],
-        "min_samples_leaf": [1, 5],
-    },
-    "gradient_boosting_regressor": {
-        "n_estimators": [100, 200, 500],
-        "learning_rate": [0.05, 0.1, 0.2],
-        "max_depth": [3, 5],
-        "subsample": [0.8, 1.0],
-        "min_samples_leaf": [1, 5],
-    },
-    "adaboost_classifier": {
-        "n_estimators": [50, 100, 200],
-        "learning_rate": [0.1, 0.5, 1.0],
-    },
-    "adaboost_regressor": {
-        "n_estimators": [50, 100, 200],
-        "learning_rate": [0.1, 0.5, 1.0],
-    },
-    "xgboost_classifier": {
-        "n_estimators": [100, 200, 500],
-        "max_depth": [3, 5, 7],
-        "learning_rate": [0.05, 0.1, 0.2],
-        "subsample": [0.8, 1.0],
-        "min_child_weight": [1, 3, 5],
-        "reg_lambda": [0.1, 1.0, 5.0],
-    },
-    "xgboost_regressor": {
-        "n_estimators": [100, 200, 500],
-        "max_depth": [3, 5, 7],
-        "learning_rate": [0.05, 0.1, 0.2],
-        "subsample": [0.8, 1.0],
-        "min_child_weight": [1, 3, 5],
-        "reg_lambda": [0.1, 1.0, 5.0],
-    },
+    **_paired_spaces(
+        "gradient_boosting_classifier",
+        "gradient_boosting_regressor",
+        n_estimators=[100, 200, 500],
+        learning_rate=[0.05, 0.1, 0.2],
+        max_depth=[3, 5],
+        subsample=[0.8, 1.0],
+        min_samples_leaf=[1, 5],
+    ),
+    **_paired_spaces(
+        "adaboost_classifier",
+        "adaboost_regressor",
+        n_estimators=[50, 100, 200],
+        learning_rate=[0.1, 0.5, 1.0],
+    ),
+    **_paired_spaces(
+        "xgboost_classifier",
+        "xgboost_regressor",
+        n_estimators=[100, 200, 500],
+        max_depth=[3, 5, 7],
+        learning_rate=[0.05, 0.1, 0.2],
+        subsample=[0.8, 1.0],
+        min_child_weight=[1, 3, 5],
+        reg_lambda=[0.1, 1.0, 5.0],
+    ),
     "gaussian_nb": {
         "var_smoothing": [1e-9, 1e-8, 1e-7, 1e-6],
     },
@@ -480,12 +426,7 @@ GRID_SEARCH_SPACES: dict[str, Any] = {
         "voting": ["soft", "hard"],
     },
     "voting_regressor": {},
-    "stacking_classifier": {
-        "cv": [3, 5],
-    },
-    "stacking_regressor": {
-        "cv": [3, 5],
-    },
+    **_paired_spaces("stacking_classifier", "stacking_regressor", cv=[3, 5]),
     "extra_trees_classifier": {
         "n_estimators": [100, 200, 500],
         "max_depth": [5, 10, 20],
@@ -498,32 +439,23 @@ GRID_SEARCH_SPACES: dict[str, Any] = {
         "min_samples_split": [2, 5],
         "criterion": ["squared_error", "friedman_mse"],
     },
-    "hist_gradient_boosting_classifier": {
-        "max_iter": [100, 200, 500],
-        "learning_rate": [0.05, 0.1, 0.2],
-        "max_leaf_nodes": [31, 63],
-        "min_samples_leaf": [20, 50],
-    },
-    "hist_gradient_boosting_regressor": {
-        "max_iter": [100, 200, 500],
-        "learning_rate": [0.05, 0.1, 0.2],
-        "max_leaf_nodes": [31, 63],
-        "min_samples_leaf": [20, 50],
-    },
-    "lgbm_classifier": {
-        "n_estimators": [100, 200, 500],
-        "num_leaves": [31, 63, 127],
-        "learning_rate": [0.05, 0.1, 0.2],
-        "max_depth": [-1, 5, 10],
-        "subsample": [0.8, 1.0],
-    },
-    "lgbm_regressor": {
-        "n_estimators": [100, 200, 500],
-        "num_leaves": [31, 63, 127],
-        "learning_rate": [0.05, 0.1, 0.2],
-        "max_depth": [-1, 5, 10],
-        "subsample": [0.8, 1.0],
-    },
+    **_paired_spaces(
+        "hist_gradient_boosting_classifier",
+        "hist_gradient_boosting_regressor",
+        max_iter=[100, 200, 500],
+        learning_rate=[0.05, 0.1, 0.2],
+        max_leaf_nodes=[31, 63],
+        min_samples_leaf=[20, 50],
+    ),
+    **_paired_spaces(
+        "lgbm_classifier",
+        "lgbm_regressor",
+        n_estimators=[100, 200, 500],
+        num_leaves=[31, 63, 127],
+        learning_rate=[0.05, 0.1, 0.2],
+        max_depth=[-1, 5, 10],
+        subsample=[0.8, 1.0],
+    ),
     "kmeans": {
         "n_clusters": [2, 3, 5],
         "n_init": [10],
