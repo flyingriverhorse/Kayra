@@ -226,17 +226,30 @@ def test_stable_frame_patch_drift_warns_and_preserves_manifest(frame, tmp_path, 
     """A stable patch update must not strand a saved pipeline or rewrite its provenance."""
     path = tmp_path / "frame-patch"
     save_pipeline(_fit(frame), path)
-    original = load_pipeline(path).manifest
-    installed = dict(original.requirements)
+    original = load_pipeline(path)
+    installed = dict(original.manifest.requirements)
     installed[name] = installed[name].rsplit(".", 1)[0] + ".999"
     monkeypatch.setattr(fitted_pipeline, "runtime_requirements", lambda: tuple(installed.items()))
     with pytest.warns(UserWarning, match=name):
-        assert load_pipeline(path).manifest == original
+        restored = load_pipeline(path)
+    assert restored.manifest == original.manifest
+    inputs = frame[["x", "y"]]
+    pd.testing.assert_frame_equal(
+        predict_pipeline(inputs, restored), predict_pipeline(inputs, original), check_exact=True
+    )
 
 
 @pytest.mark.parametrize(
     ("name", "actual"),
-    [("pandas", "2.4.0"), ("polars", "2.3.2rc1"), ("numpy", "2.3.2"), ("scikit-learn", "2.3.2")],
+    [
+        ("pandas", "2.4.0"),
+        ("pandas", "2.3.2+local"),
+        ("polars", "2.3.2rc1"),
+        ("numpy", "2.3.2"),
+        ("scipy", "2.3.2"),
+        ("scikit-learn", "2.3.2"),
+        ("skyulf-core", "2.3.2"),
+    ],
 )
 def test_patch_exception_excludes_estimator_and_unstable_versions(name, actual):
     """A patch exception must not allow incompatible estimator or pre-release runtimes."""
