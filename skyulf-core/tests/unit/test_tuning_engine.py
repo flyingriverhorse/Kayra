@@ -20,7 +20,11 @@ from skyulf.modeling._evaluation.thresholds import apply_thresholds
 from skyulf.modeling._tuning import engine as engine_mod
 from skyulf.modeling._tuning import splitters as splitters_mod
 from skyulf.modeling._tuning.engine import TuningApplier, TuningCalculator
-from skyulf.modeling._tuning.metrics import resolve_metric
+from skyulf.modeling._tuning.metrics import (
+    CUSTOM_SCORER_BUILDERS,
+    METRIC_ALIAS_MAP,
+    resolve_metric,
+)
 from skyulf.modeling._tuning.schemas import TuningConfig
 from skyulf.modeling._tuning.strategies import halving as halving_mod
 from skyulf.modeling._tuning.strategies import runner as runner_mod
@@ -1900,6 +1904,34 @@ def test_resolve_scorer_keeps_stock_scorer_for_numeric_binary_target():
 # ---------------------------------------------------------------------------
 # Metrics the tuning surface advertises but sklearn has no scorer name for (OC-67)
 # ---------------------------------------------------------------------------
+
+
+def test_regression_rejects_classification_aliases_and_custom_scorers():
+    """Reject classification metrics before a regression trial starts, including legacy names."""
+    regression = {"mse", "mae", "rmse", "r2", "explained_variance"}
+    classification = {
+        "accuracy",
+        "balanced_accuracy",
+        "f1",
+        "f1_weighted",
+        "precision",
+        "recall",
+        "roc_auc",
+        "roc_auc_ovr",
+        "roc_auc_ovo",
+        "roc_auc_ovr_weighted",
+        "roc_auc_ovo_weighted",
+        "pr_auc",
+        "log_loss",
+        "matthews_corrcoef",
+    }
+    custom = {"pr_auc_weighted", "g_score"}
+    assert METRIC_ALIAS_MAP.keys() == regression | classification
+    assert CUSTOM_SCORER_BUILDERS.keys() == custom
+    for metric in sorted(classification | custom | {"roc_auc_weighted"}):
+        with pytest.raises(ValueError, match=f"You selected '{metric}'.*Regression model"):
+            resolve_metric(TuningConfig(metric=metric), None, "regression")
+
 
 _TUNE_METRIC_LABEL_SPACES = [
     pytest.param(pd.Series([0] * 20 + [1] * 20), id="binary"),
