@@ -6603,6 +6603,10 @@ successfully activated generation during this recovery.</p>
 <td>Set an absolute bound before training; saved policy cannot be replaced by editing YAML afterwards.</td>
 </tr>
 <tr>
+<td><code>Pinned comparison no longer matches the supplied report.</code></td>
+<td>Approval compares the entire recomputed report, including <code>code_version</code>. A <code>skyulf-core</code> upgrade can change that field even when metrics match. Check the original run's package version, data and policy. Retry in the original pinned environment if still supported, or train and review a new candidate. Never edit the saved report or digest.</td>
+</tr>
+<tr>
 <td>Champion changed since review</td>
 <td>Inspect a fresh comparison; the expected champion must match current controlled state.</td>
 </tr>

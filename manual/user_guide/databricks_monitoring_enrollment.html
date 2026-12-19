@@ -3981,10 +3981,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#library-api-and-local-execution" class="md-nav__link">
+  <a href="#library-api-and-spark-migration" class="md-nav__link">
     <span class="md-ellipsis">
       <span class="md-typeset">
-        Library API and local execution
+        Library API and Spark migration
       </span>
     </span>
   </a>
@@ -6218,8 +6218,22 @@ and guarded retraining belong to that child job. The monitoring job's own
 <code>monitor_model</code> executes <code>src/jobs/monitor_project.py</code>; the scoring job's task
 with that key invokes the child job. All projects can link to the same
 <code>monitoring_dashboard_url</code>.</p>
-<p>For custom inventory-wide SDK runs, select a suitable observation window.
-The inventory limit bounds enrolled
+<p>Each observation window can include up to 100 Delta history entries from the
+prediction table by default. Maintenance operations such as <code>OPTIMIZE</code> count
+toward this limit because monitoring checks the window size before it selects
+scoring receipts. If you see <code>Monitoring window exceeds max_batches.</code>, check
+the table history for the same time range. In custom SDK runs, choose a shorter
+window or set <code>MonitorConfig.max_batches</code> to a higher value, up to 1,000.
+For generated projects, set <code>monitor_max_batches</code> in the existing
+<code>monitoring_drift_thresholds</code> JSON and re-enroll the model through normal
+activation or scoring. For example, to allow 250 entries, merge this setting
+with any existing overrides in the target variables.</p>
+<div class="highlight"><pre><span></span><code><span class="nt">monitoring_drift_thresholds</span><span class="p">:</span><span class="w"> </span><span class="s">'{"monitor_max_batches":</span><span class="nv"> </span><span class="s">250}'</span>
+</code></pre></div>
+<p>The override limits Spark history reads. Before enabling it, upgrade
+every producer and reader of the shared inventory to a Core build that accepts
+this key. Older builds reject unknown settings when loading the inventory.</p>
+<p>The inventory limit bounds enrolled
 models, not prediction rows. Refreshing the dashboard does not compute new
 metrics. Each model failure is saved, other models are attempted, and the
 notebook then fails if any model failed. Inspect reports before retrying.</p>
@@ -6228,17 +6242,23 @@ Exact retries do not overwrite history. Current health ranks the newest window,
 then its latest measurement; historical backfills cannot replace newer windows.
 Keep the Delta retention needed for source replay and audit history.</p>
 <p><span id="library-api-and-legacy-local-execution"></span></p>
-<h3 id="library-api-and-local-execution">Library API and local execution</h3>
-<p>The library can read a bounded inventory snapshot, default maximum 10,000
-entries. The SDK can enroll explicit records and run inventory-wide observations;
-it does not require a configuration file or a second template.</p>
-<p>The public local API observes with pandas or Polars in the Python process.
-<code>MonitorConfig.max_rows=10000</code> is its default observation budget; <code>MAX_MONITOR_ROWS=1_000_000</code> is
-the local safety ceiling. The local byte budget defaults to 64 MiB and is capped at 1 GiB. Neither
-local row nor byte budget limits Spark observation rows. These are not two separate Spark limits.</p>
-<p>The observation budget bounds local data, while the inventory budget bounds enrolled models.
-Generated Spark observation rows have neither local row nor local byte caps;
-<a href="databricks_drift.html#common-errors-and-fixes">drift measurement limits</a> still apply.</p>
+<p><span id="library-api-and-local-execution"></span></p>
+<h3 id="library-api-and-spark-migration">Library API and Spark migration</h3>
+<p>Databricks monitoring runs on Spark. The SDK can enroll explicit records and
+read up to 10,000 inventory entries by default. Local drift calculation outside
+Databricks is unchanged.</p>
+<p>Existing Spark deployments keep their configuration. An older SDK record with
+<code>execution_engine="local"</code> or no engine retains its original identity when read.
+It cannot start an observation or automatic retraining. Before upgrading an
+active local monitor, pause it and record its current configuration. Check that
+the model has a saved training snapshot and uses a supported Spark recipe.
+Re-enroll it with the original project, environment and model name, set
+<code>execution_engine="spark"</code> and set <code>reference_namespace</code> to the monitoring
+catalog and schema, for example <code>"ops.monitoring"</code>. Prepare its training
+reference and verify a single observation before resuming the schedule.
+The new configuration has a different digest. Keep prior reports for comparison.</p>
+<p>Driver row and byte budgets on old records do not limit distributed observations.
+See <a href="databricks_drift.html#common-errors-and-fixes">drift measurement limits</a>.</p>
 <h3 id="library-integration-entrypoints">Library integration entrypoints</h3>
 <p>Import monitoring helpers from the domain modules below. Paths are relative to
 <code>skyulf/integrations/databricks/</code>.</p>

@@ -6049,21 +6049,32 @@ uv<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </s
 <p>For repository development, use <code>uv pip install -e ./skyulf-core</code> instead.
 Local prediction needs no Spark or MLflow service. To use the Spark example,
 prepare compatible driver/worker dependencies and your own <code>spark</code> session as
-shown in the <a href="spark.html">Spark guide</a>. Existing artifacts require their recorded
-runtime versions, rather than whichever versions a fresh installation selects.</p>
+shown in the <a href="spark.html">Spark guide</a>. Check the recorded runtime versions before
+moving an artifact to a different environment.</p>
 <p>An <strong>InferenceBundle</strong> is a model artifact directory. A <strong>Databricks deployment
 Bundle</strong> is a project describing jobs, configuration and deployment resources.
 Creating one does not create the other; this guide creates only a local model
 artifact. See <a href="databricks_bundle.html">Databricks Bundles</a> to deploy a project.</p>
 <h2 id="fitted-pipeline-or-portable-bundle">Fitted pipeline or portable bundle?</h2>
-<p>Use <code>FittedPipelineArtifact</code> from <code>skyulf.inference.fitted_pipeline</code> to save and
-restore the complete pandas/Polars pipeline with its recorded engine and schemas.
-<code>save_pipeline</code>, <code>load_pipeline</code> and <code>predict_pipeline</code> use that format. Its
+<p>Use <code>save_pipeline(model, destination)</code> for a fitted pipeline or a portable
+bundle. The input determines which payloads and loader the artifact needs.</p>
+<p>For a complete pandas/Polars pipeline, <code>pipeline.save("model")</code> writes the
+same versioned directory as <code>save_pipeline(pipeline, "model")</code>. Open it with
+<code>SkyulfPipeline.load("model")</code> for the pipeline or <code>load_pipeline("model")</code>
+for the artifact with its recorded engine, schemas and decision policy.
+Explicit <code>.pkl</code> and <code>.pickle</code> paths passed to <code>pipeline.save</code> still write single
+files for existing notebooks. Load only files from a trusted producer.</p>
+<p>The fitted pipeline loader warns on stable pandas or Polars patch changes
+within one minor release, such as 2.3.2 to 2.3.3. Other changes to these
+versions fail. Explicit project pins and estimator dependency pins remain
+exact. Verify predictions on representative inputs before changing runtimes.
+The fitted pipeline
 manifest records <code>execution_scope="whole_frame_local"</code>; this scope describes
 how the complete request is applied, and permits execution on a suitable cloud
 Python process as well as a workstation. <code>kind="local_pipeline"</code> is a model
 selection setting in the workflow API, not a field in this artifact manifest.</p>
-<p>Use <code>InferenceBundle</code> for the explicitly portable preprocessing state and
+<p>For a prebuilt <code>InferenceBundle</code>, use <code>load_bundle</code> after saving. Use
+<code>save_bundle</code> directly to supply custom execution limits. It stores portable preprocessing state for the
 <code>predict_local</code>/<code>predict_spark</code> API described here. These two artifact formats are
 not interchangeable. <a href="preprocessing_context.html">Preprocessing context</a> explains
 when a complete frame, groups or carried history are required.</p>

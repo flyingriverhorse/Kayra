@@ -6527,7 +6527,7 @@ Refitting best model with params: {...}
 <div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">skyulf</span><span class="w"> </span><span class="kn">import</span> <span class="n">NodeRegistry</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">skyulf.data.dataset</span><span class="w"> </span><span class="kn">import</span> <span class="n">SplitDataset</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">skyulf.modeling.base</span><span class="w"> </span><span class="kn">import</span> <span class="n">StatefulEstimator</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">skyulf.modeling._tuning.engine</span><span class="w"> </span><span class="kn">import</span> <span class="n">TuningApplier</span><span class="p">,</span> <span class="n">TuningCalculator</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">skyulf.modeling</span><span class="w"> </span><span class="kn">import</span> <span class="n">TuningApplier</span><span class="p">,</span> <span class="n">TuningCalculator</span>
 
 <span class="n">ALGORITHM</span> <span class="o">=</span> <span class="s2">"xgboost_classifier"</span>
 <span class="n">base_calc</span> <span class="o">=</span> <span class="n">NodeRegistry</span><span class="o">.</span><span class="n">get_calculator</span><span class="p">(</span><span class="n">ALGORITHM</span><span class="p">)()</span>

@@ -6157,6 +6157,15 @@ explain each one. A model set ends with <strong>Decision details (JSON)</strong>
 Missing/unreadable evidence is <strong>unavailable</strong>, not
 proof that a check passed. Off is shown only when saved settings establish it.
 The summary uses the fitting run's saved configuration, not today's edited YAML.</p>
+<p>For a pinned candidate with batch scoring, <strong>Where to look</strong> can also show a
+one-time score command. Run it from the deployed project directory with your CLI
+profile. This example uses version 3 on the <code>test</code> target.</p>
+<div class="highlight"><pre><span></span><code><span class="n">databricks</span> <span class="n">bundle</span> <span class="n">run</span> <span class="n">score</span> <span class="n">-t</span> <span class="n">test</span> <span class="p">-</span><span class="n">-profile</span> <span class="n">YOUR_PROFILE</span> <span class="p">-</span><span class="n">-params</span> <span class="n">score_model_version</span><span class="p">=</span><span class="n">3</span>
+</code></pre></div>
+<p>Use the target and version in your report. This leaves the saved version and
+aliases unchanged. The hint requires a known target and candidate version and
+is omitted for endpoint-only delivery, model sets, pending recovery or an
+existing score handoff.</p>
 <p>Artifact links open that run's <strong>Artifacts</strong> tab; select the filename shown in
 the link. Threshold previews show at most ten entries and shorten long labels
 or values. Open <code>decision_threshold.json</code> for the complete saved mapping.</p>

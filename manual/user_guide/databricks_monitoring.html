@@ -6009,10 +6009,10 @@ the training population (drift and data quality), matches delayed outcomes to
 saved predictions (performance), and can request guarded retraining. Results are
 saved in one shared Delta store and shown on one shared dashboard. It works the
 same for single-model, competition and model-set projects.</p>
-<p>Monitoring is optional. It runs only when the project has a monitoring
-destination and <code>monitoring_enabled: "true"</code>. Setup asks for the destination;
-a blank answer creates a project that trains and scores without monitoring. See
-<a href="databricks_project_setup.html#monitoring-destination">the setup questions</a>.</p>
+<p>To train and score without monitoring, choose <code>monitoring: "false"</code> at setup.
+With monitoring on, a blank schema selects <code>skyulf_monitoring</code>. See
+<a href="databricks_project_setup.html#monitoring-destination">the setup questions</a> and
+<a href="databricks_monitoring_setup.html#if-no-destination-is-set">how the destination and enable flag interact</a>.</p>
 <h2 id="how-monitoring-runs">How monitoring runs</h2>
 <pre class="mermaid"><code>flowchart LR
     A["score"] --&gt; B["prepare_monitoring"]

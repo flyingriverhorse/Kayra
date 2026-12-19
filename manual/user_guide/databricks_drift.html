@@ -6401,7 +6401,7 @@ per-monitor settings; changing the dashboard does not change a measurement.</p>
 <tr>
 <td><code>categorical_top_k</code></td>
 <td><code>50</code></td>
-<td>Retained reference levels before pooling; integer 1–1,000,000, no larger than <code>max_category_summaries</code>.</td>
+<td>Retained reference levels before pooling; integer 1â€“1,000,000, no larger than <code>max_category_summaries</code>.</td>
 </tr>
 <tr>
 <td><code>id_like_uniqueness</code></td>
@@ -6411,7 +6411,7 @@ per-monitor settings; changing the dashboard does not change a measurement.</p>
 <tr>
 <td><code>max_category_summaries</code></td>
 <td><code>10000</code></td>
-<td>Maximum distinct categories per population on the grouped path; integer 1–1,000,000. An explicit override also caps exact-category comparisons.</td>
+<td>Maximum distinct categories per population on the grouped path; integer 1â€“1,000,000. An explicit override also caps exact-category comparisons.</td>
 </tr>
 <tr>
 <td><code>psi_moderate</code></td>
@@ -6424,29 +6424,21 @@ per-monitor settings; changing the dashboard does not change a measurement.</p>
 <td>Critical severity wording. Positive and above <code>psi_moderate</code>.</td>
 </tr>
 <tr>
-<td><code>monitor_max_rows</code></td>
-<td>Existing observation budget, capped at 1,000,000</td>
-<td>Explicit non-Spark observation row budget; integer 1–1,000,000.</td>
-</tr>
-<tr>
-<td><code>monitor_max_bytes</code></td>
-<td>Existing observation budget, capped at 1 GiB</td>
-<td>Explicit non-Spark observation byte budget; integer 1–1 GiB.</td>
+<td><code>monitor_max_batches</code></td>
+<td><code>100</code></td>
+<td><a href="databricks_monitoring_enrollment.html">Prediction table history entries per window</a>, including maintenance operations. Integer 1â€“1,000 for Spark monitoring.</td>
 </tr>
 <tr>
 <td><code>missing_markers</code></td>
 <td>None</td>
-<td>Object mapping monitored integer or floating-point feature columns to 1–100 marker values, for example <code>{"co_gt": [-200]}</code>. Matching values count as missing in both the reference and the current population. See <a href="#missing-value-markers">missing-value markers</a>. Monitoring only.</td>
+<td>Object mapping monitored integer or floating-point feature columns to 1â€“100 marker values, for example <code>{"co_gt": [-200]}</code>. Matching values count as missing in both the reference and the current population. See <a href="#missing-value-markers">missing-value markers</a>. Monitoring only.</td>
 </tr>
 </tbody>
 </table>
-<p><code>monitor_max_rows</code> and <code>monitor_max_bytes</code> override driver materialization budgets,
-not feature thresholds.
-Without them, the producer's budgets remain in effect; direct <code>MonitorConfig</code>
-defaults remain 10,000 rows and 64 MiB. Overrides stay within the existing
-1,000,000-row / 1 GiB safety ceilings. For larger observations use Spark monitoring.
-Spark validates these keys but does not impose local row/byte budgets on distributed
-observations. It still bounds category summaries. Very large category limits increase
+<p>Spark accepts <code>monitor_max_rows</code> and <code>monitor_max_bytes</code> for older configurations
+but does not use them to limit distributed observations. See
+<a href="databricks_monitoring_enrollment.html#library-api-and-spark-migration">SDK migration</a>.
+Very large category limits increase
 driver memory for count summaries; a large top K also enlarges the statistical test's
 contingency table and its diagnostic details. Increase them only as needed.</p>
 <div class="highlight"><pre><span></span><code><span class="c1"># Target variable override; JSON numbers must be numbers, not quoted strings.</span>
@@ -6455,11 +6447,11 @@ contingency table and its diagnostic details. Increase them only as needed.</p>
 <span class="w">    </span><span class="no">{"psi": 0.2, "categorical_top_k": 30,</span>
 <span class="w">     </span><span class="no">"id_like_uniqueness": 0.75, "max_category_summaries": 20000,</span>
 <span class="w">     </span><span class="no">"psi_moderate": 0.15, "psi_critical": 0.3,</span>
-<span class="w">     </span><span class="no">"monitor_max_rows": 200000, "monitor_max_bytes": 268435456}</span>
+<span class="w">     </span><span class="no">"monitor_max_batches": 250}</span>
 </code></pre></div>
 <p>The same dictionary, without <code>missing_markers</code>, can be passed to
 <code>DriftCalculator(...).calculate_drift(...)</code>, which rejects that key;
-row/byte keys are consumed by monitoring enrollment only. Category evidence names
+history limits apply only to monitoring. Category evidence names
 reflect the chosen K, for example <code>chi_square_top30_other</code>. Increasing K preserves
 more rare labels but increases summary work and can make sparse evidence harder
 to establish. Changing severity bands changes suggestions, not the independent

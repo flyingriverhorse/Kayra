@@ -6156,6 +6156,12 @@ its observation cutoff.</p>
 (<a href="databricks_monitoring_enrollment.html#verify-training-references">training references</a>). Revisited windows can
 acquire late outcomes even without another scoring batch. A historical backfill updates evidence but
 cannot independently submit training.</p>
+<p>Data health and model performance are reported separately. If reading the
+latest performance window fails, check the job log for the monitor ID,
+window end and error type. If the training reference cannot be loaded
+during a backfill, the log shows how many historical windows were skipped.
+No measurements are saved for those skipped windows. Check the reference
+before retrying the affected period.</p>
 <h2 id="what-you-should-see">What you should see</h2>
 <p>Only saved predictions are scored. Reference loading replays the original training
 membership, and current features use the source snapshots recorded with predictions.

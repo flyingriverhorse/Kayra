@@ -6064,14 +6064,9 @@
 saved health and lineage. Metric-specific chart reading belongs to <a href="databricks_drift.html">drift</a>,
 <a href="databricks_performance.html">performance loss</a> and
 <a href="databricks_serving_monitoring.html">serving observations</a>.</p>
-<p>Choose one project/target to own the dashboard resource. All other projects reuse
-its published URL. An existing dashboard can remain under its current deployment
-ownership; using its URL does not create a copy. Keep its dashboard ID and Bundle
-state when migrating ownership; never deploy a second owner against it.</p>
-<p>The native <a href="https://docs.databricks.com/aws/en/jobs/tasks/dashboard">Dashboard job task</a>
-runs after the existing monitoring job has saved its evidence and evaluated
-retraining. Configure it in each project as described below. Development or
-disabled monitoring skips refresh. No email subscription is created.</p>
+<p>For each shared store, choose one project and target to own the dashboard.
+Other projects connect to its published URL. When migrating ownership, keep the
+dashboard ID and Bundle state. Never deploy a second owner against it.</p>
 <p>Updating source data does not automatically invalidate the
 <a href="https://docs.databricks.com/aws/en/dashboards/caching">dashboard result cache</a>.
 The task performs the explicit refresh after successful monitoring. It runs
@@ -6080,47 +6075,44 @@ their own data permissions and caches. This is automatic result refresh, not a
 continuously pushed update of every already-open browser tab. A separate
 dashboard schedule can refresh independently of monitoring if desired.</p>
 <h2 id="what-to-edit">What to edit</h2>
-<p>Set the same <code>monitoring_catalog</code> / <code>monitoring_schema</code> in all production targets.
-No separate monitoring template or setup Bundle is required. The first activation,
-scoring registration or scheduled monitoring run bootstraps missing objects.
-Initialize before validating the dashboard SQL, because its queries need the views.</p>
-<p>Dashboards are set per shared target in <code>deployment/targets.yml</code>. Each workspace
-has its own dashboard and SQL warehouse, so <code>test</code>, <code>syst</code> and <code>prod</code> are configured
-separately; leave a target out for no dashboard. A configured target adds two tasks
-after <code>evaluate_retraining</code> in the monitoring job: <code>dashboard_refresh_enabled</code> checks
-that <code>monitoring_enabled</code> is <code>"true"</code>, then <code>refresh_monitoring_dashboard</code> refreshes.
-Existing schedules, policies and compute are unchanged, and no email subscription is
-created. Development targets have no dashboard block unless development monitoring is on; then
-<code>test_development</code> can create its own dashboard over the development store. For a dashboard published without shared
-data permissions, the job's Run as identity needs access to its data and warehouse.
-See the <a href="https://docs.databricks.com/aws/en/jobs/tasks/dashboard">Databricks dashboard task documentation</a>.</p>
-<p>For each target choose one:</p>
+<p>Point projects sharing a dashboard at the same
+<a href="databricks_monitoring_setup.html#what-to-edit">monitoring store</a>. In
+<code>deployment/targets.yml</code>, configure each workspace separately. Personal
+<code>test_development</code> can have its own dashboard only with
+<a href="databricks_monitoring_enrollment.html#development-monitoring-optional">development monitoring</a>.
+Give the job's Run as identity access to the data and warehouse for dashboards
+published without shared data permissions.</p>
+<p>Setup fills in <code>test</code> when you configure a store. For <code>syst</code> and <code>prod</code>, copy
+the commented examples by hand using that workspace's IDs.</p>
 <table>
 <thead>
 <tr>
-<th>Choice</th>
-<th>What to write under the target</th>
-<th>Result</th>
+<th><code>monitoring_dashboard</code></th>
+<th>Setup inputs</th>
+<th>Target configuration</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><code>create</code></td>
-<td>the dashboard (with <code>warehouse_id</code>), the link variable and the refresh task</td>
-<td><code>bundle deploy</code> creates the dashboard; monitoring refreshes it</td>
+<td><code>none</code> (default)</td>
+<td>None</td>
+<td>Omit the dashboard block. Monitoring still saves results.</td>
+</tr>
+<tr>
+<td><code>create</code> (owner only)</td>
+<td><code>monitoring_dashboard_warehouse_id</code> (required)</td>
+<td>Dashboard resource with <code>warehouse_id</code>, link variable and refresh tasks.</td>
 </tr>
 <tr>
 <td><code>connect</code></td>
-<td>the published URL as <code>monitoring_dashboard_url</code> and its ID in the refresh task</td>
-<td>monitoring refreshes the existing dashboard and links it in its output</td>
-</tr>
-<tr>
-<td>nothing</td>
-<td>omit the target</td>
-<td>monitoring still saves its results; no dashboard</td>
+<td><code>monitoring_dashboard_url</code>, optional warehouse ID</td>
+<td>Published URL and refresh tasks using the ID from the URL.</td>
 </tr>
 </tbody>
 </table>
+<p>The dashboard ID is the 32 characters after <code>/dashboardsv3/</code>. Find the
+16-character warehouse ID in <strong>SQL Warehouses &gt; your warehouse &gt; Connection
+details</strong> or the warehouse page URL.</p>
 <h3 id="how-the-refresh-task-is-added">How the refresh task is added</h3>
 <p>A target block in <code>deployment/targets.yml</code> does not define a second job. <code>resources/monitoring.job.yml</code>
 defines the <code>monitoring</code> job for every target, and a target block repeats only its
@@ -6163,61 +6155,23 @@ dashboard_refresh_enabled -&gt; refresh_monitoring_dashboard</code>. A target wi
 tasks. <code>deployment/targets.yml</code> uses the same merge to add <code>run_as</code> and
 <code>permissions</code> to jobs defined in <code>resources/</code>. Run
 <code>databricks bundle validate -t &lt;target&gt; -o json</code> to see the merged job.</p>
-<p>Choose <code>create</code> only in the first project that uses a target's monitoring store;
-every other project uses <code>connect</code>. The dashboard ID is the 32 characters after
-<code>/dashboardsv3/</code> in its URL. The warehouse ID is the 16-character value under
-<strong>SQL Warehouses &gt; your warehouse &gt; Connection details</strong>, also visible in the
-warehouse page URL; syst and prod need IDs from their own workspaces. The file
-contains both blocks as commented examples to copy.</p>
-<p>Setup fills the <code>test</code> target for you. With a monitoring store, answer
-<code>monitoring_dashboard</code>:</p>
-<table>
-<thead>
-<tr>
-<th>Answer</th>
-<th>Also asks</th>
-<th>Result</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>none</code> (default)</td>
-<td>nothing</td>
-<td>no target is configured</td>
-</tr>
-<tr>
-<td><code>create</code></td>
-<td><code>monitoring_dashboard_warehouse_id</code> (required)</td>
-<td><code>test</code> gets the create block</td>
-</tr>
-<tr>
-<td><code>connect</code></td>
-<td><code>monitoring_dashboard_url</code>, optional warehouse ID</td>
-<td><code>test</code> gets the connect block, with the ID taken from the URL</td>
-</tr>
-</tbody>
-</table>
-<p><code>syst</code> and <code>prod</code> are always set by hand in the same file. <code>monitoring_catalog</code> /
-<code>monitoring_schema</code> stay in <code>deployment/variables.yml</code>; the monitoring job creates
-its tables there on its first run, and the dashboard reads from them.</p>
-<p>The template's <code>src/monitoring/monitoring.lvdash.json</code> defines SQL, shared
-investigation filters and five content pages, plus the global filter page.
-<code>resources/monitoring.job.yml</code> contains the separate Spark measurement, report and
-retraining job. No separate monitoring Bundle is required.</p>
+<p>The native <a href="https://docs.databricks.com/aws/en/jobs/tasks/dashboard">Dashboard task</a>
+runs only with monitoring enabled, without changing schedules, policies or
+compute or adding an email subscription. The template's
+<code>src/monitoring/monitoring.lvdash.json</code> defines the SQL, investigation filters,
+five content pages and global filter page.</p>
 <h2 id="the-command">The command</h2>
-<p>After editing <code>deployment/targets.yml</code> for a target, validate and deploy it:</p>
+<p><a href="databricks_monitoring_setup.html#the-command">Initialize or upgrade the store</a>
+before publishing. Validate every dashboard dataset against its views. The
+dashboard needs SELECT on <code>complete_observations</code>, <code>monitoring_identities</code>,
+<code>serving_windows</code> and the other monitoring views. For training summaries,
+refresh <code>model_version_details</code> to expose <code>training_summary_json</code>.
+Then validate and deploy the target.</p>
 <div class="highlight"><pre><span></span><code><span class="n">databricks</span> <span class="n">bundle</span> <span class="n">validate</span> <span class="p">-</span><span class="n">-strict</span> <span class="n">-t</span> <span class="n">test</span> <span class="p">-</span><span class="n">-profile</span> <span class="p">&lt;</span><span class="n">profile</span><span class="p">&gt;</span>
 <span class="n">databricks</span> <span class="n">bundle</span> <span class="n">deploy</span> <span class="n">-t</span> <span class="n">test</span> <span class="p">-</span><span class="n">-profile</span> <span class="p">&lt;</span><span class="n">profile</span><span class="p">&gt;</span>
 </code></pre></div>
-<p>For a new dashboard, validate every dashboard dataset against the chosen monitoring
-store first. Other projects connect with the published URL from this deployment.
-To stop refreshing, remove the target's two refresh tasks. Removing a <code>create</code> block
+<p>To stop refreshing, remove the target's two refresh tasks. Removing a <code>create</code> block
 deletes that dashboard on the next deploy, so move ownership deliberately.</p>
-<p>Initialize or upgrade the store using
-<a href="databricks_monitoring_setup.html#the-command">the owner notebook</a> before validating every dataset SQL
-query and publishing the dashboard. The dashboard needs SELECT on <code>complete_observations</code>,
-<code>monitoring_identities</code>, <code>serving_windows</code> and the other monitoring views. For training summaries,
-refresh <code>model_version_details</code> to expose <code>training_summary_json</code>.</p>
 <h2 id="what-you-should-see">What you should see</h2>
 <p>Dashboard deployment is configuration, not metric calculation. Run monitoring to
 save new measurements, then the native task refreshes the published datasets.

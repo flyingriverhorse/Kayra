@@ -7413,7 +7413,29 @@ fitted state instead of retraining.</p>
 <span class="normal">800</span>
 <span class="normal">801</span>
 <span class="normal">802</span>
-<span class="normal">803</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">StatefulEstimator</span><span class="p">:</span>
+<span class="normal">803</span>
+<span class="normal">804</span>
+<span class="normal">805</span>
+<span class="normal">806</span>
+<span class="normal">807</span>
+<span class="normal">808</span>
+<span class="normal">809</span>
+<span class="normal">810</span>
+<span class="normal">811</span>
+<span class="normal">812</span>
+<span class="normal">813</span>
+<span class="normal">814</span>
+<span class="normal">815</span>
+<span class="normal">816</span>
+<span class="normal">817</span>
+<span class="normal">818</span>
+<span class="normal">819</span>
+<span class="normal">820</span>
+<span class="normal">821</span>
+<span class="normal">822</span>
+<span class="normal">823</span>
+<span class="normal">824</span>
+<span class="normal">825</span></pre></div></td><td class="code"><div><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">StatefulEstimator</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">"""Drive a model node end to end, holding the fitted model between calls.</span>
 
 <span class="sd">    Wraps a calculator/applier pair and owns the in-memory ``model`` artifact,</span>
@@ -7856,11 +7878,17 @@ fitted state instead of retraining.</p>
             <span class="p">)</span>
             <span class="k">return</span> <span class="n">split_report</span>
 
-        <span class="n">y_proba</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_predict_proba_payload</span><span class="p">(</span><span class="n">X</span><span class="p">,</span> <span class="n">problem_type</span><span class="p">)</span>
+        <span class="n">y_proba</span><span class="p">,</span> <span class="n">probabilities</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_split_probabilities</span><span class="p">(</span><span class="n">X</span><span class="p">,</span> <span class="n">problem_type</span><span class="p">)</span>
         <span class="n">evaluation_data</span><span class="p">[</span><span class="s2">"splits"</span><span class="p">][</span><span class="n">split_name</span><span class="p">]</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_build_split_raw_data</span><span class="p">(</span><span class="n">y</span><span class="p">,</span> <span class="n">y_pred</span><span class="p">,</span> <span class="n">y_proba</span><span class="p">)</span>
 
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">_evaluate_split_with_model</span><span class="p">(</span>
-            <span class="n">model_to_evaluate</span><span class="p">,</span> <span class="n">split_name</span><span class="p">,</span> <span class="n">X</span><span class="p">,</span> <span class="n">y</span><span class="p">,</span> <span class="n">problem_type</span><span class="p">,</span> <span class="n">predictions</span><span class="o">=</span><span class="n">y_pred</span>
+            <span class="n">model_to_evaluate</span><span class="p">,</span>
+            <span class="n">split_name</span><span class="p">,</span>
+            <span class="n">X</span><span class="p">,</span>
+            <span class="n">y</span><span class="p">,</span>
+            <span class="n">problem_type</span><span class="p">,</span>
+            <span class="n">predictions</span><span class="o">=</span><span class="n">y_pred</span><span class="p">,</span>
+            <span class="n">probabilities</span><span class="o">=</span><span class="n">probabilities</span><span class="p">,</span>
         <span class="p">)</span>
 
     <span class="nd">@staticmethod</span>
@@ -7915,18 +7943,32 @@ fitted state instead of retraining.</p>
             <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
         <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span>
 
-    <span class="k">def</span><span class="w"> </span><span class="nf">_predict_proba_payload</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">X</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">problem_type</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
-<span class="w">        </span><span class="sd">"""Returns the ``{"classes", "values"}`` probability payload for classification splits."""</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">_split_probabilities</span><span class="p">(</span>
+        <span class="bp">self</span><span class="p">,</span> <span class="n">X</span><span class="p">:</span> <span class="n">Any</span><span class="p">,</span> <span class="n">problem_type</span><span class="p">:</span> <span class="nb">str</span>
+    <span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span> <span class="n">Any</span> <span class="o">|</span> <span class="kc">None</span><span class="p">]:</span>
+<span class="w">        </span><span class="sd">"""Return the export payload and, for unmodified sklearn output, the metric input."""</span>
         <span class="k">if</span> <span class="n">problem_type</span> <span class="o">!=</span> <span class="s2">"classification"</span><span class="p">:</span>
-            <span class="k">return</span> <span class="kc">None</span>
-        <span class="n">y_proba_df</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">applier</span><span class="o">.</span><span class="n">predict_proba</span><span class="p">(</span><span class="n">X</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="p">)</span>
-        <span class="k">if</span> <span class="n">y_proba_df</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
-            <span class="k">return</span> <span class="kc">None</span>
-        <span class="n">y_proba_df</span> <span class="o">=</span> <span class="n">cast</span><span class="p">(</span><span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span><span class="p">,</span> <span class="n">y_proba_df</span><span class="p">)</span>
-        <span class="k">return</span> <span class="p">{</span>
-            <span class="s2">"classes"</span><span class="p">:</span> <span class="n">y_proba_df</span><span class="o">.</span><span class="n">columns</span><span class="o">.</span><span class="n">tolist</span><span class="p">(),</span>
-            <span class="s2">"values"</span><span class="p">:</span> <span class="n">y_proba_df</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">()</span><span class="o">.</span><span class="n">tolist</span><span class="p">(),</span>
-        <span class="p">}</span>
+            <span class="k">return</span> <span class="kc">None</span><span class="p">,</span> <span class="kc">None</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">._tuning.engine</span><span class="w"> </span><span class="kn">import</span> <span class="n">TuningApplier</span>  <span class="c1"># noqa: PLC0415 - imports the base classes</span>
+        <span class="kn">from</span><span class="w"> </span><span class="nn">.sklearn_wrapper</span><span class="w"> </span><span class="kn">import</span> <span class="n">SklearnApplier</span>  <span class="c1"># noqa: PLC0415 - imports the base classes</span>
+
+        <span class="n">predict_proba</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">applier</span><span class="o">.</span><span class="n">predict_proba</span>
+        <span class="n">frame</span> <span class="o">=</span> <span class="n">cast</span><span class="p">(</span><span class="n">pd</span><span class="o">.</span><span class="n">DataFrame</span> <span class="o">|</span> <span class="kc">None</span><span class="p">,</span> <span class="n">predict_proba</span><span class="p">(</span><span class="n">X</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">model</span><span class="p">))</span>
+        <span class="k">if</span> <span class="n">frame</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span> <span class="kc">None</span><span class="p">,</span> <span class="kc">None</span>
+        <span class="n">values</span> <span class="o">=</span> <span class="n">frame</span><span class="o">.</span><span class="n">to_numpy</span><span class="p">()</span>
+        <span class="n">payload</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"classes"</span><span class="p">:</span> <span class="n">frame</span><span class="o">.</span><span class="n">columns</span><span class="o">.</span><span class="n">tolist</span><span class="p">(),</span> <span class="s2">"values"</span><span class="p">:</span> <span class="n">values</span><span class="o">.</span><span class="n">tolist</span><span class="p">()}</span>
+        <span class="c1"># A custom applier can round or reorder probabilities for export.</span>
+        <span class="c1"># The standard tuner forwards the base matrix unchanged. Split metadata</span>
+        <span class="c1"># has already been excluded by _evaluation_features for both paths.</span>
+        <span class="k">if</span> <span class="p">(</span>
+            <span class="nb">isinstance</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">applier</span><span class="p">,</span> <span class="n">TuningApplier</span><span class="p">)</span>
+            <span class="ow">and</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">predict_proba</span><span class="p">,</span> <span class="s2">"__self__"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="ow">is</span> <span class="bp">self</span><span class="o">.</span><span class="n">applier</span>
+            <span class="ow">and</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">predict_proba</span><span class="p">,</span> <span class="s2">"__func__"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="ow">is</span> <span class="n">TuningApplier</span><span class="o">.</span><span class="n">predict_proba</span>
+        <span class="p">):</span>
+            <span class="n">predict_proba</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">applier</span><span class="o">.</span><span class="n">base_applier</span><span class="o">.</span><span class="n">predict_proba</span>
+        <span class="n">direct</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">predict_proba</span><span class="p">,</span> <span class="s2">"__func__"</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span> <span class="ow">is</span> <span class="n">SklearnApplier</span><span class="o">.</span><span class="n">predict_proba</span>
+        <span class="k">return</span> <span class="n">payload</span><span class="p">,</span> <span class="n">values</span> <span class="k">if</span> <span class="n">direct</span> <span class="k">else</span> <span class="kc">None</span>
 
     <span class="nd">@staticmethod</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">_evaluate_split_with_model</span><span class="p">(</span>
@@ -7938,6 +7980,7 @@ fitted state instead of retraining.</p>
         <span class="n">reference_column</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="s2">""</span><span class="p">,</span>
         <span class="o">*</span><span class="p">,</span>
         <span class="n">predictions</span><span class="p">:</span> <span class="n">Any</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
+        <span class="n">probabilities</span><span class="p">:</span> <span class="n">Any</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Any</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Dispatches to the classification, regression, or clustering evaluator.</span>
 
@@ -7952,6 +7995,7 @@ fitted state instead of retraining.</p>
                 <span class="n">X_test</span><span class="o">=</span><span class="n">X</span><span class="p">,</span>
                 <span class="n">y_test</span><span class="o">=</span><span class="n">y</span><span class="p">,</span>
                 <span class="n">predictions</span><span class="o">=</span><span class="n">predictions</span><span class="p">,</span>
+                <span class="n">probabilities</span><span class="o">=</span><span class="n">probabilities</span><span class="p">,</span>
             <span class="p">)</span>
         <span class="k">elif</span> <span class="n">problem_type</span> <span class="o">==</span> <span class="s2">"regression"</span><span class="p">:</span>
             <span class="k">return</span> <span class="n">evaluate_regression_model</span><span class="p">(</span>

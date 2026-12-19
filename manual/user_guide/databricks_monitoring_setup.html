@@ -6063,43 +6063,15 @@
 <p>Set up one durable store before enabling production monitoring, or upgrade its owned views before
 deploying a newer producer or dashboard. Follow <a href="databricks_monitoring_enrollment.html">Enroll models</a>
 next.</p>
-<p>The end-to-end flow from scoring to dashboard is on the
-<a href="databricks_monitoring.html#how-monitoring-runs">monitoring overview</a>.</p>
+<p>See <a href="databricks_monitoring.html#how-monitoring-runs">how monitoring runs</a> for the
+scoring handoff, paused schedule and retraining checks. Single, competition and
+model-set projects can share <a href="databricks_monitoring_dashboard.html">one dashboard</a>
+in the existing Bundle.</p>
 <p>Set per-model measurement controls through the existing
 <code>monitoring_drift_thresholds</code> JSON variable. The <a href="databricks_drift.html#configure-thresholds-and-measurement-limits">complete settings table</a>
 covers category grouping, uniqueness, summary caps, PSI severity wording and
 non-Spark row/byte budgets. Empty <code>{}</code> preserves existing enrollment defaults.
 These settings do not resize Spark compute or change model admission probes.</p>
-<p>The canonical dashboard definition is <code>src/monitoring/monitoring.lvdash.json</code>
-inside the existing Databricks project template. This is not a separate Bundle
-or another project template. Single, competition and model-set projects write to
-one configured store and display their evidence in one shared dashboard.</p>
-<table>
-<thead>
-<tr>
-<th>Operation</th>
-<th>Trigger and effect</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>Measure drift and performance</td>
-<td>Successful scoring calls the separate Spark monitoring job when monitoring is configured and enabled. A production-mode target is required; development targets bypass shared monitoring.</td>
-</tr>
-<tr>
-<td>Revisit delayed outcomes</td>
-<td>Unpause the monitoring job's schedule after setup. The generated schedule starts paused.</td>
-</tr>
-<tr>
-<td>Refresh dashboard results</td>
-<td>The configured native Dashboard task reruns published datasets after monitoring completes. It does not calculate new monitoring metrics.</td>
-</tr>
-<tr>
-<td>Request training</td>
-<td>Drift or performance loss can qualify independently when its own policy enables retraining. Shared guards must also pass.</td>
-</tr>
-</tbody>
-</table>
 <p>Changing training/scoring compute to a cluster does not enable monitoring, change
 its storage destination, or enable automatic retraining. The generated monitoring
 job has its own serverless environment. Use Databricks to inspect job run
@@ -6112,15 +6084,11 @@ not replace this project's delayed-outcome matching, concrete training holdout r
 consecutive-window policy or guarded training requests. See
 <a href="https://docs.databricks.com/aws/en/data-governance/unity-catalog/data-quality-monitoring/data-profiling/create-monitor-api">the current Data Profiling API</a>.</p>
 <h2 id="what-to-edit">What to edit</h2>
-<p>Setup asks <code>monitoring</code> (on or off) and, when on, <code>monitoring_schema</code> in both
-quick and detailed mode. An omitted or blank schema defaults to
-<code>skyulf_monitoring</code>; a different answer is preserved, and existing stores are
-never moved or migrated. The catalog is not asked: <code>monitoring_catalog</code> defaults to
-each target's own <code>catalog</code>. Setup writes both to <code>deployment/variables.yml</code>; see
-<a href="databricks_project_setup.html#monitoring-destination">the setup questions</a>. To
-use other names in one target, put this excerpt under
-<code>targets.&lt;target&gt;.variables</code> in <code>deployment/targets.yml</code>. The values are
-examples; use your existing catalog and a schema reserved for the shared store.</p>
+<p><a href="databricks_project_setup.html#monitoring-destination">Setup</a> saves the destination
+in <code>deployment/variables.yml</code>. With monitoring on, it defaults to the target's
+catalog and <code>skyulf_monitoring</code>. To override these names for one target, set
+<code>targets.&lt;target&gt;.variables</code> in <code>deployment/targets.yml</code>. Use an existing catalog
+and a schema reserved for monitoring. Changing names does not migrate data.</p>
 <div class="highlight"><pre><span></span><code><span class="nt">monitoring_catalog</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">operations</span>
 <span class="nt">monitoring_schema</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">model_monitoring</span>
 <span class="nt">monitoring_enabled</span><span class="p">:</span><span class="w"> </span><span class="s">"true"</span>
@@ -6251,6 +6219,15 @@ creates the missing views. There is no fallback to partially initialized storage
 explains each of these objects in plain terms.
 One store serves all enrolled models; inventory, observations and action history
 are shared rather than recreated per model or score run.</p>
+<p>Project jobs verify each enrollment's identity before selecting models.
+If a row belongs to another project or environment and a control such as
+<code>enabled</code> disagrees with its saved configuration, the job logs a warning
+with the number of excluded rows. Check the central inventory and repair
+the affected enrollment. Its own project and central inventory reads
+continue to reject the inconsistency.</p>
+<p>A duplicate monitor ID, unreadable configuration or conflicting identity
+stops the read for every project. The inventory size limit applies to the
+entire store, including disabled models.</p>
 <p>Monitoring needs no reference tables. Each model's training
 run saved its source rows as an MLflow artifact (<code>lifecycle/data/source.parquet</code>;
 a model set saves <code>source_&lt;branch&gt;.parquet</code> on its parent run), and monitoring
