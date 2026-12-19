@@ -109,7 +109,7 @@ def test_ordinary_cv_weights(monkeypatch, policy):
         """Verify weights at the concrete sklearn boundary."""
         assert sample_weight is not None
         np.testing.assert_array_equal(sample_weight, np.asarray(X)[:, 0] + 1)
-        calls.append(len(X))
+        calls.append(np.asarray(X)[:, 0].tolist())
         return original(self, X, y, sample_weight=sample_weight)
 
     monkeypatch.setattr(Ridge, "fit", record)
@@ -125,7 +125,34 @@ def test_ordinary_cv_weights(monkeypatch, policy):
         **options,
     )
     assert len(result["folds"]) == 3
-    assert len(calls) >= 3
+    assert len(calls) == (9 if policy == "nested_cv" else 3)
+
+    # Compare actual fit rows across both entrypoints, including the split-only metadata.
+    training = calls.copy()
+    calls.clear()
+    config = TuningConfig(
+        strategy="grid",
+        search_space={"alpha": [1.0]},
+        metric="mse",
+        cv_type=policy,
+        cv_folds=3,
+        cv_group_column=options.get("group_column"),
+        cv_time_column=options.get("time_column"),
+    )
+    TuningCalculator(RidgeRegressionCalculator()).fit(
+        X, pd.Series(ids / 10), config, sample_weight=ids + 1.0
+    )
+    # Nested tuning also runs a final two-fold search before the common refit.
+    final_fits = 3 if policy == "nested_cv" else 1
+    assert calls[:-final_fits] == training
+    if policy == "group_k_fold":
+        for rows in training:
+            held_out = np.setdiff1d(ids, rows)
+            assert len(held_out) == 16
+            assert set(np.asarray(rows) % 6).isdisjoint(held_out % 6)
+    if policy == "time_series_split":
+        assert training == [list(range(n)) for n in (12, 24, 36)]
+    assert sorted(calls[-1]) == list(range(48))
 
 
 @pytest.mark.parametrize("strategy", ["grid", "random", "halving_grid", "optuna"])
