@@ -153,6 +153,13 @@ Unpause the monitoring schedule after a first observation succeeds
 acquire late outcomes even without another scoring batch. A historical backfill updates evidence but
 cannot independently submit training.
 
+Data health and model performance are reported separately. If reading the
+latest performance window fails, check the job log for the monitor ID,
+window end and error type. If the training reference cannot be loaded
+during a backfill, the log shows how many historical windows were skipped.
+No measurements are saved for those skipped windows. Check the reference
+before retrying the affected period.
+
 ## What you should see
 
 Only saved predictions are scored. Reference loading replays the original training
