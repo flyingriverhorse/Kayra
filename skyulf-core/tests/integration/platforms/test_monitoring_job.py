@@ -163,19 +163,22 @@ def test_invalid_notebook_cutoff_does_not_create_tables(monkeypatch):
 
 def test_inventory_run_does_not_overwrite_concurrent_producer_settings(monkeypatch):
     """Reading the inventory must never re-enroll an older snapshot over another repo's update."""
-    from skyulf.integrations.databricks.observability.monitoring import monitoring as monitoring
+    from skyulf.integrations.databricks.observability.monitoring import monitoring, monitoring_store
 
-    rows = [
-        {
-            "environment": "test",
-            "project": "other-repo",
-            "model_name": "models.risk.model",
-            "model_version": "3",
-            "source_table": "data.risk.source",
-            "prediction_table": "outputs.risk.predictions",
-        }
-    ]
-    monkeypatch.setattr(monitoring, "load_enrolled_models", lambda spark, ns: rows)
+    config = monitoring.MonitorConfig(
+        environment="test",
+        project="other-repo",
+        model_name="models.risk.model",
+        model_version="3",
+        source_table="data.risk.source",
+        prediction_table="outputs.risk.predictions",
+    )
+    row = monitoring_store.inventory_row(config, datetime.now(UTC))
+    spark = Mock()
+    spark.table.return_value.select.return_value.limit.return_value.collect.return_value = [row]
+    monkeypatch.setattr(monitoring_store, "ensure_owned_object", lambda *args: True)
+    parse = Mock(wraps=monitoring.MonitorConfig.from_dict)
+    monkeypatch.setattr(monitoring.MonitorConfig, "from_dict", parse)
     monkeypatch.setattr(
         monitoring, "enroll_monitor", Mock(side_effect=AssertionError("Stale inventory write"))
     )
@@ -190,6 +193,7 @@ def test_inventory_run_does_not_overwrite_concurrent_producer_settings(monkeypat
     )
     saved = []
     monkeypatch.setattr(monitoring, "persist_report", lambda spark, ns, row: saved.append(row))
-    result = monitoring.run_monitoring(Mock(), "ops.monitoring")
+    result = monitoring.run_monitoring(spark, "ops.monitoring")
     assert result["failed"] == 0
     assert saved[0]["model_name"] == "models.risk.model"
+    parse.assert_called_once()

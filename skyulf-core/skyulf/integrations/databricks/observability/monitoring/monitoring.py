@@ -12,7 +12,7 @@ from .monitoring_sources import observation_readers, observation_window
 from .monitoring_store import (
     enroll_monitor,
     initialize_monitoring_store,
-    load_enrolled_models,
+    load_enrolled_configs,
     persist_report,
     result_row,
 )
@@ -263,7 +263,7 @@ def run_monitoring(
     start, end = observation_window(as_of, window_start, window_end)
     as_of = as_of.astimezone(UTC)
     if models is None:
-        configs = _model_configs(load_enrolled_models(spark, namespace))
+        configs = load_enrolled_configs(spark, namespace)
     else:
         configs = _model_configs(models)
         if enroll_models:

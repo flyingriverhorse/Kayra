@@ -398,7 +398,17 @@ def store_initialized(spark: Any, namespace: str) -> bool:
 
 def load_enrolled_models(spark: Any, namespace: str, *, max_models: int = 10000) -> list[dict]:
     """Read the entire bounded snapshot strictly, including disabled enrollments."""
-    return [config.payload() for config in _read_inventory(spark, namespace, max_models)]
+    return [
+        config.payload()
+        for config in load_enrolled_configs(spark, namespace, max_models=max_models)
+    ]
+
+
+def load_enrolled_configs(
+    spark: Any, namespace: str, *, max_models: int = 10000
+) -> list[MonitorConfig]:
+    """Keep the strictly validated inventory in typed form for observation."""
+    return _read_inventory(spark, namespace, max_models)
 
 
 def load_project_monitors(
