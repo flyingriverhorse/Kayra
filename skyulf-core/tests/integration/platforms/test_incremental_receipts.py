@@ -2,7 +2,7 @@
 
 import json
 import os
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import Mock
@@ -255,7 +255,10 @@ def _assert_empty_monitoring_window(spark, source, target, result):
             else {}
         ),
     )
-    start = spark.sql(f"DESCRIBE HISTORY {target} LIMIT 1").first().timestamp.replace(tzinfo=UTC)
+    # A collected Spark timestamp is local wall time on the Python driver.
+    history = spark.sql(f"DESCRIBE HISTORY {target} LIMIT 1")
+    committed_us = history.selectExpr("unix_micros(timestamp) AS committed_us").first().committed_us
+    start = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(microseconds=committed_us)
     end = datetime.now(UTC)
     for reader in (read_current_observation, read_spark_observation):
         current, predictions, evidence, observed = reader(
