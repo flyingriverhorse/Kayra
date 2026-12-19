@@ -240,14 +240,19 @@ def _compatible_winner(spark: Any, namespace: str, name: str, ddl: str) -> bool:
 
 
 def _first_commit_conflict(error: Exception) -> bool:
-    """Recognize Delta protocol conflicts by structured condition or exact runtime class."""
+    """Recognize possible first-commit races by structured condition or exact runtime class."""
     try:
         method = getattr(error, "getCondition", None)
         if method is None:
             method = getattr(error, "getErrorClass", None)
         condition = method() if method is not None else None
         if condition is not None:
-            return condition == "DELTA_PROTOCOL_CHANGED"
+            # A concurrent creator can populate the location before its first commit.
+            # Only a compatible catalog entry can confirm that creation succeeded.
+            return condition in (
+                "DELTA_PROTOCOL_CHANGED",
+                "DELTA_CREATE_TABLE_WITH_NON_EMPTY_LOCATION",
+            )
         java = getattr(error, "java_exception", None)
         if java is not None:
             return java.getClass().getName() == "io.delta.exceptions.ProtocolChangedException"

@@ -2,7 +2,7 @@
 
 import json
 import os
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime, timedelta
 from threading import Barrier
 from types import SimpleNamespace
@@ -473,7 +473,7 @@ def test_native_concurrent_first_bootstrap_reuses_owned_objects(
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         futures = [executor.submit(bootstrap) for _ in range(2)]
-        namespaces = [future.result(timeout=180) for future in futures]
+        namespaces = [future.result() for future in as_completed(futures, timeout=180)]
     assert namespaces[0] == namespaces[1]
     objects = delta_spark.catalog.listTables(namespaces[0])
     assert len(objects) == 12

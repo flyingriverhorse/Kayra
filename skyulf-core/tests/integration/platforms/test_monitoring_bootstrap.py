@@ -275,10 +275,13 @@ def test_concurrent_protocol_change_reuses_verified_table(monkeypatch, kind):
 
 
 @pytest.mark.parametrize("defect", ["absent", "owner", "schema", "isolation"])
-def test_protocol_change_requires_a_compatible_winner(monkeypatch, defect):
+@pytest.mark.parametrize(
+    "condition", ["DELTA_PROTOCOL_CHANGED", "DELTA_CREATE_TABLE_WITH_NON_EMPTY_LOCATION"]
+)
+def test_create_conflict_requires_a_compatible_winner(monkeypatch, defect, condition):
     """A failed first commit never excuses missing, foreign, or incompatible storage."""
     error = RuntimeError()
-    monkeypatch.setattr(error, "getCondition", lambda: "DELTA_PROTOCOL_CHANGED", raising=False)
+    monkeypatch.setattr(error, "getCondition", lambda: condition, raising=False)
     spark = _create_race(monkeypatch, error, defect=defect)
     sleep = Mock()
     monkeypatch.setattr(store, "time", SimpleNamespace(sleep=sleep))
@@ -292,10 +295,13 @@ def test_protocol_change_requires_a_compatible_winner(monkeypatch, defect):
     assert len(mutations(spark)) == 2
 
 
-def test_protocol_change_waits_for_winner_to_appear_in_catalog(monkeypatch):
+@pytest.mark.parametrize(
+    "condition", ["DELTA_PROTOCOL_CHANGED", "DELTA_CREATE_TABLE_WITH_NON_EMPTY_LOCATION"]
+)
+def test_create_conflict_waits_for_winner_to_appear_in_catalog(monkeypatch, condition):
     """The first Delta commit can precede catalog visibility without requiring another DDL."""
     error = RuntimeError()
-    monkeypatch.setattr(error, "getCondition", lambda: "DELTA_PROTOCOL_CHANGED", raising=False)
+    monkeypatch.setattr(error, "getCondition", lambda: condition, raising=False)
     spark = _create_race(monkeypatch, error, defect="absent")
     name = "ops.monitoring.model_inventory"
     winner = existing_store().objects[name]
@@ -310,6 +316,8 @@ def test_protocol_change_waits_for_winner_to_appear_in_catalog(monkeypatch):
     ("name", "condition"),
     [
         ("metric_history", "DELTA_PROTOCOL_CHANGED"),
+        ("metric_history", "DELTA_CREATE_TABLE_WITH_NON_EMPTY_LOCATION"),
+        ("model_inventory", "DELTA_CREATE_TABLE_WITH_NON_EMPTY_LOCATION.OTHER"),
         ("model_inventory", "DELTA_PROTOCOL_CHANGED.OTHER"),
         ("model_inventory", None),
     ],
