@@ -123,6 +123,34 @@ def test_tree_admission_rejects_substituted_or_unsafe_nested_state(tmp_path, mon
         require_partition_safe_pipeline(artifact)
 
 
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        ("cycle", "invalid or cyclic"),
+        ("out_of_range", "invalid or cyclic"),
+        ("missing_branch", "leaf pointers disagree"),
+        ("shared_child", "exactly one parent"),
+        ("cross_branch", "exactly one parent"),
+    ],
+)
+def test_tree_links_rejected_before_partition_scoring(tmp_path, change, error):
+    """Invalid or multiply referenced children must never reach native prediction."""
+    artifact = fitted_tree(tmp_path, "decision_tree_regressor")
+    tree = artifact.pipeline.model_estimator.model.tree_
+    if change == "cycle":
+        tree.children_right[0] = 0
+    elif change == "out_of_range":
+        tree.children_left[0] = tree.node_count
+    elif change == "missing_branch":
+        tree.children_left[0] = -1
+    elif change == "shared_child":
+        tree.children_right[0] = tree.children_left[0]
+    else:
+        tree.children_right[0] = tree.children_left[1]
+    with pytest.raises(UnsupportedExecutionError, match=error):
+        require_partition_safe_pipeline(artifact)
+
+
 def test_changed_tree_values_change_worker_evidence(tmp_path):
     """Structurally valid learned changes must invalidate a previously issued certificate."""
     artifact = fitted_tree(tmp_path, "decision_tree_regressor")

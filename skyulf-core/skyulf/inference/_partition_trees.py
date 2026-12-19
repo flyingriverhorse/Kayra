@@ -148,7 +148,8 @@ def _check_tree_links(tree: Any, n_features: int) -> None:
     if not np.array_equal(leaves, right == _tree.TREE_LEAF):
         raise ValueError("Fitted tree leaf pointers disagree.")
     positions = np.flatnonzero(~leaves)
-    for children in (left[positions], right[positions]):
+    branches = left[positions], right[positions]
+    for children in branches:
         if np.any(children <= positions) or np.any(children >= tree.node_count):
             raise ValueError("Fitted tree child pointers are invalid or cyclic.")
     features = tree.feature[positions]
@@ -156,3 +157,7 @@ def _check_tree_links(tree: Any, n_features: int) -> None:
         raise ValueError("Fitted tree split feature is outside its fitted schema.")
     if np.isnan(tree.threshold[positions]).any():
         raise ValueError("Fitted tree split thresholds cannot be NaN.")
+    # Forward links exclude cycles, but can still share a child or orphan a subtree.
+    parents = np.bincount(np.concatenate(branches), minlength=tree.node_count)
+    if np.any(parents[1:] != 1):
+        raise ValueError("Each non-root tree node must have exactly one parent.")
