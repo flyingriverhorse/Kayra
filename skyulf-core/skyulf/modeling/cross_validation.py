@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 import pandas as pd
 import polars as pl
-from sklearn.model_selection import ShuffleSplit, TimeSeriesSplit
+from sklearn.model_selection import TimeSeriesSplit
 
 from ..data.coverage import transform_evaluation
 from ..engines import EngineName, SkyulfDataFrame, get_engine
@@ -530,10 +530,14 @@ def _build_splitter(
     """Build a sklearn CV splitter from cv_type string."""
     if cv_type == "time_series_split":
         return TimeSeriesSplit(n_splits=n_folds)
-    elif cv_type == "shuffle_split":
-        return ShuffleSplit(n_splits=n_folds, test_size=0.2, random_state=random_state)
 
-    from ._tuning.splitters import build_kfold  # noqa: PLC0415 - avoid tuning import cycle
+    from ._tuning.splitters import (  # noqa: PLC0415 - avoid tuning import cycle
+        build_kfold,
+        build_shuffle_split,
+    )
+
+    if cv_type == "shuffle_split":
+        return build_shuffle_split(n_folds, random_state)
 
     stratified = cv_type == "stratified_k_fold" and problem_type == "classification"
     if not stratified:

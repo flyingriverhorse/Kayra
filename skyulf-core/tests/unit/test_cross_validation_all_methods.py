@@ -32,6 +32,40 @@ from skyulf.modeling.regression import (
 )
 
 
+@pytest.mark.parametrize("train,valid", [(0, 0), (0, 3), (3, 0), (5, 2)])
+def test_predefined_split_preserves_positions_with_overlapping_indices(train, valid):
+    """Validation rows must stay last even when both frames start at index zero."""
+    X = np.arange(train + valid).reshape(-1, 1)
+    y = X.ravel() + 10
+    array_cv, _, _ = splitters.build_predefined_split_cv(
+        X[:train], y[:train], (X[train:], y[train:])
+    )
+    frame_cv, features, labels = splitters.build_predefined_split_cv_frames(
+        (pd.DataFrame(X[:train]), pd.Series(y[:train])),
+        (pd.DataFrame(X[train:]), pd.Series(y[train:])),
+    )
+    expected = [-1] * train + [0] * valid
+    assert array_cv.test_fold.tolist() == frame_cv.test_fold.tolist() == expected
+    pd.testing.assert_frame_equal(features, pd.DataFrame(X))
+    pd.testing.assert_series_equal(labels, pd.Series(y))
+
+
+@pytest.mark.parametrize("seed", [0, 83])
+def test_shuffle_split_matches_training_and_first_holdout(seed):
+    """ShuffleSplit always honors the seed even when K-fold shuffling is disabled."""
+    config = TuningConfig(
+        cv_type="shuffle_split", cv_folds=3, cv_shuffle=False, cv_random_state=seed
+    )
+    training = _build_splitter("shuffle_split", 3, "classification", False, seed)
+    tuning = splitters.build_shuffle_split_cv(config)
+    holdout = splitters.build_holdout_cv(config)
+    X = np.arange(23)
+    expected = [rows.tolist() for _, rows in training.split(X)]
+    assert len(expected) == 3 and all(len(rows) == 5 for rows in expected)
+    assert [rows.tolist() for _, rows in tuning.split(X)] == expected
+    assert [rows.tolist() for _, rows in holdout.split(X)] == expected[:1]
+
+
 @pytest.mark.parametrize("method", ["k_fold", "stratified_k_fold"])
 @pytest.mark.parametrize("shuffle", [False, True])
 def test_kfold_membership_matches_across_training_and_tuning(method, shuffle):

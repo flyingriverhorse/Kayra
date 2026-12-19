@@ -56,17 +56,9 @@ def build_predefined_split_cv(
     """
     X_val, y_val = validation_data
 
-    # Concatenate Train and Val (Numpy arrays)
     X_for_search = np.concatenate([X, X_val], axis=0)
     y_for_search = np.concatenate([y, y_val], axis=0)
-
-    # Create test_fold array: -1 for train, 0 for val
-    # -1 means "never in test set" (so always in training set)
-    # 0 means "in test set for fold 0"
-    test_fold = np.concatenate([np.full(len(X), -1), np.full(len(X_val), 0)])
-
-    cv = PredefinedSplit(test_fold)
-    return cv, X_for_search, y_for_search
+    return _validation_split(len(X), len(X_val)), X_for_search, y_for_search
 
 
 def build_predefined_split_cv_frames(
@@ -90,25 +82,29 @@ def build_predefined_split_cv_frames(
 
     X_for_search = pd.concat([_as_pandas(X_train), _as_pandas(X_val)], ignore_index=True)
     y_for_search = pd.concat([_as_pandas(y_train), _as_pandas(y_val)], ignore_index=True)
+    return _validation_split(len(X_train), len(X_val)), X_for_search, y_for_search
 
-    test_fold = np.concatenate([np.full(len(X_train), -1), np.full(len(X_val), 0)])
 
-    cv = PredefinedSplit(test_fold)
-    return cv, X_for_search, y_for_search
+def _validation_split(train_rows: int, validation_rows: int) -> PredefinedSplit:
+    """Assign the trailing validation rows to fold zero and keep training rows out of it."""
+    test_fold = np.zeros(train_rows + validation_rows, dtype=int)
+    test_fold[:train_rows] = -1
+    return PredefinedSplit(test_fold)
+
+
+def build_shuffle_split(n_splits: int, random_state: int | None) -> ShuffleSplit:
+    """Reserve 20% for each split, independent of the K-fold shuffle flag."""
+    return ShuffleSplit(n_splits=n_splits, test_size=0.2, random_state=random_state)
 
 
 def build_holdout_cv(config: TuningConfig) -> Any:
     """Builds the single-split (20% holdout) CV used when ``cv_enabled`` is False."""
-    return ShuffleSplit(n_splits=1, test_size=0.2, random_state=config.cv_random_state)
+    return build_shuffle_split(1, config.cv_random_state)
 
 
 def build_shuffle_split_cv(config: TuningConfig) -> Any:
     """Builds a repeated shuffle-split CV splitter for ``cv_type == "shuffle_split"``."""
-    return ShuffleSplit(
-        n_splits=config.cv_folds,
-        test_size=0.2,
-        random_state=config.cv_random_state,
-    )
+    return build_shuffle_split(config.cv_folds, config.cv_random_state)
 
 
 def build_kfold(
