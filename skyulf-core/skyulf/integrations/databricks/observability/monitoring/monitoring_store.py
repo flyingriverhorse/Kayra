@@ -201,10 +201,49 @@ def ensure_monitoring_store(spark: Any, catalog: str, schema: str) -> str:
     if missing:
         spark.sql(f"CREATE SCHEMA IF NOT EXISTS {table_name(namespace)}").collect()
     for name in missing:
-        _create_store_object(spark, namespace, name, tables.get(name), views.get(name))
-        if not _compatible_store_object(spark, namespace, name, tables.get(name)):
-            raise ValueError(f"Monitoring object missing after creation: {namespace}.{name}.")
+        ddl = tables.get(name)
+        try:
+            _create_store_object(spark, namespace, name, ddl, views.get(name))
+        except Exception as exc:  # noqa: BLE001 - Spark wraps Delta errors differently by runtime
+            # IF NOT EXISTS still races on the first commit to an empty Delta log.
+            if ddl is None or not _first_commit_conflict(exc):
+                raise
+            if not _compatible_winner(spark, namespace, name, ddl):
+                raise
+        else:
+            if not _compatible_store_object(spark, namespace, name, ddl):
+                raise ValueError(f"Monitoring object missing after creation: {namespace}.{name}.")
     return namespace
+
+
+def _compatible_winner(spark: Any, namespace: str, name: str, ddl: str) -> bool:
+    """The first Delta commit can precede catalog registration. Only absence is transient."""
+    for delay in (0.0, 0.2, 0.4, 0.6):
+        if delay:
+            time.sleep(delay)
+        if _compatible_store_object(spark, namespace, name, ddl):
+            return True
+    return False
+
+
+def _first_commit_conflict(error: Exception) -> bool:
+    """Recognize Delta protocol conflicts by structured condition or exact runtime class."""
+    try:
+        method = getattr(error, "getCondition", None)
+        if method is None:
+            method = getattr(error, "getErrorClass", None)
+        condition = method() if method is not None else None
+        if condition is not None:
+            return condition == "DELTA_PROTOCOL_CHANGED"
+        java = getattr(error, "java_exception", None)
+        if java is not None:
+            return java.getClass().getName() == "io.delta.exceptions.ProtocolChangedException"
+    except Exception:  # noqa: BLE001 - unreadable exception metadata cannot prove a conflict
+        return False
+    return type(error).__name__ == "ProtocolChangedException" and type(error).__module__ in {
+        "delta.exceptions",
+        "delta.connect.exceptions",
+    }
 
 
 def _compatible_store_object(spark: Any, namespace: str, name: str, ddl: str | None) -> bool:
