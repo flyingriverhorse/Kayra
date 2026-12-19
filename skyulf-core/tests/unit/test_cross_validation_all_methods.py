@@ -114,6 +114,24 @@ def test_plain_kfold_warns_once_on_actual_class_loss(labels, side, caplog):
     assert side in messages[0] and "fold 1" in messages[0]
 
 
+def test_plain_kfold_ignores_discarded_weight_check_for_diagnostics(caplog):
+    """Only fitted folds should warn when the preliminary weight check draws different rows."""
+    from skyulf.modeling._cv_weights import preflight_weights
+
+    labels = np.array([0] * 9 + [1] * 3)
+    X = np.arange(len(labels))
+    tuning = splitters.build_standard_splitter("k_fold", 3, "classification", True, None)
+    state = np.random.get_state()
+    try:
+        np.random.seed(3)
+        preflight_weights(np.ones(len(labels)), tuning, X, labels)
+        actual = [labels[test].sum() for _, test in tuning.split(X, labels)]
+    finally:
+        np.random.set_state(state)
+    assert actual == [1, 1, 1]
+    assert not any("stratified_k_fold" in message for message in caplog.messages)
+
+
 def test_plain_kfold_checks_healthy_deterministic_search_once(monkeypatch):
     """Avoid recounting the same classes for every candidate on fixed folds."""
     from unittest.mock import Mock

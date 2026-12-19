@@ -112,6 +112,8 @@ class _ClassificationKFold(KFold):
     """Diagnose missing classes on the actual folds without consuming an extra RNG draw."""
 
     _checked = False
+    # Preflight draws its own folds. Diagnose only the rows actually used by training.
+    split_for_weight_check = KFold.split
 
     def split(self, X: Any, y: Any = None, groups: Any = None) -> Any:
         """Keep sklearn membership and warn once per search, even across many candidates."""

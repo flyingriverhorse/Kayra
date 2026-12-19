@@ -30,7 +30,8 @@ def take_weights(weights: Any, positions: Any) -> Any:
 def preflight_weights(weights: Any, cv: Any, X: Any, y: Any) -> None:
     """Reject invalid deterministic training subsets before any candidate learns."""
     if weights is not None:
-        for train, _ in cv.split(X, y):
+        split = getattr(cv, "split_for_weight_check", cv.split)
+        for train, _ in split(X, y):
             take_weights(weights, train)
 
 
