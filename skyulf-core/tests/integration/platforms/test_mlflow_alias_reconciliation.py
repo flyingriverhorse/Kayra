@@ -37,6 +37,46 @@ def _updates():
     return [("previous_champion", "1", None), ("champion", "2", "1")]
 
 
+@pytest.mark.parametrize("lose_event_write", [False, True])
+def test_alias_status_and_event_share_one_read_before_commit(
+    registry, monkeypatch, lose_event_write
+):
+    """Reuse the verified status snapshot but always read back the final commit separately."""
+    client, _, receipt, _ = registry
+    tag = promotion.event_tag(receipt.event_id)
+    original_get = client.get_model_version
+    original_set = client.set_model_version_tag
+    states = []
+
+    def observe(name, version):
+        """Track registry reads after the status tag is visible."""
+        snapshot = original_get(name, version)
+        if (
+            str(version) == receipt.new_version
+            and snapshot.tags.get("promotion_status") == "promoted"
+        ):
+            states.append(promotion.read_event(snapshot.tags[tag])["s"])
+        return snapshot
+
+    def write(name, version, key, value):
+        """Simulate a registry that acknowledges the final receipt without persisting it."""
+        if lose_event_write and key == tag and promotion.read_event(value)["s"] == "committed":
+            return None
+        return original_set(name, version, key, value)
+
+    monkeypatch.setattr(client, "get_model_version", observe)
+    monkeypatch.setattr(client, "set_model_version_tag", write)
+    if lose_event_write:
+        with pytest.raises(promotion.AliasOutcomeUnknownError):
+            promotion.commit_change(client, receipt, _updates())
+    else:
+        promotion.commit_change(client, receipt, _updates())
+    model = client.get_registered_model(receipt.model_name)
+    assert str(model.aliases["champion"]) == receipt.new_version
+    assert model.tags.get("pending_alias_event") == (receipt.event_id if lose_event_write else None)
+    assert states == ["prepared", "prepared" if lose_event_write else "committed"]
+
+
 def _interrupt(registry, monkeypatch, applied, *, updates=None, version_tags=None):
     """Stop before a chosen alias call or before final metadata without undoing real writes."""
     client, _, receipt, _ = registry

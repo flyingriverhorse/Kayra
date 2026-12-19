@@ -869,8 +869,8 @@ def _abort_refused_change(
 
 def _write_version_status(
     client: Any, receipt: AliasChangeReceipt, version_tags: dict[str, str] | None
-) -> None:
-    """Write and verify version status after the alias updates have succeeded."""
+) -> dict[str, str]:
+    """Write status and return the verified destination tags for the event check."""
     if receipt.kind in {"promotion", "initial"}:
         client.delete_registered_model_tag(receipt.model_name, _CHALLENGER_TAG)
     tags = dict(version_tags or {})
@@ -881,6 +881,7 @@ def _write_version_status(
     stored = client.get_model_version(receipt.model_name, receipt.new_version).tags or {}
     if any(stored.get(key) != value for key, value in tags.items()):
         raise AliasOutcomeUnknownError("Model version status was not verified.")
+    return stored
 
 
 def _finish_alias_change(
@@ -891,8 +892,7 @@ def _finish_alias_change(
 ) -> None:
     """Commit the receipt and clear pending state only after all pointers are verified."""
     try:
-        _write_version_status(client, receipt, version_tags)
-        stored = client.get_model_version(receipt.model_name, receipt.new_version).tags or {}
+        stored = _write_version_status(client, receipt, version_tags)
         if read_event(stored.get(event_tag(receipt.event_id))) != _event_payload(
             receipt, "committed"
         ):
