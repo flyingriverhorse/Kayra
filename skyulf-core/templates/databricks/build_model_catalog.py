@@ -55,28 +55,51 @@ def _registered_key(node: ast.ClassDef) -> str | None:
     return None
 
 
+def _default_map(node: ast.expr, shared: dict[str, dict[str, str]]) -> dict[str, str]:
+    """Expand shared maps in source order without executing constructor code."""
+    match node:
+        case ast.Dict(keys=keys, values=values):
+            result: dict[str, str] = {}
+            for key, value in zip(keys, values, strict=True):
+                if key is None:
+                    result.update(_default_map(value, shared))
+                else:
+                    result[str(ast.literal_eval(key))] = ast.unparse(value)
+            return result
+        case ast.Call(func=ast.Attribute(value=source, attr="copy"), args=[], keywords=[]):
+            return _default_map(source, shared)
+        case ast.Attribute(value=ast.Name(id="_model_defaults"), attr=name) | ast.Name(id=name):
+            return shared[name].copy()
+        case _:
+            raise ValueError(f"Unsupported constructor defaults: {ast.unparse(node)}")
+
+
+def _shared_defaults(path: Path) -> dict[str, dict[str, str]]:
+    """Read the scalar maps before resolving fit maps that unpack them."""
+    shared: dict[str, dict[str, str]] = {}
+    for statement in ast.parse(path.read_text("utf-8")).body:
+        match statement:
+            case ast.Assign(targets=[ast.Name(id=name)], value=ast.Dict() as value):
+                shared[name] = _default_map(value, shared)
+    return shared
+
+
 def constructor_defaults() -> dict[str, dict[str, str]]:
     """Read explicit constructor overrides without importing optional estimators.
 
     These are distinct from UI catalog defaults. Expressions are displayed as
     source, never evaluated; unspecified library defaults are not invented.
     """
+    modeling = ROOT.parents[1] / "skyulf/modeling"
+    shared = _shared_defaults(modeling / "_model_defaults.py")
     result = {}
-    for path in sorted((ROOT.parents[1] / "skyulf/modeling").glob("*.py")):
+    for path in sorted(modeling.glob("*.py")):
         for node in ast.walk(ast.parse(path.read_text("utf-8"))):
             if not isinstance(node, ast.ClassDef) or not (key := _registered_key(node)):
                 continue
             for field in ast.walk(node):
-                if (
-                    isinstance(field, ast.keyword)
-                    and field.arg == "default_params"
-                    and isinstance(field.value, ast.Dict)
-                ):
-                    result[key] = {
-                        str(ast.literal_eval(name)): ast.unparse(value)
-                        for name, value in zip(field.value.keys, field.value.values, strict=True)
-                        if name is not None
-                    }
+                if isinstance(field, ast.keyword) and field.arg == "default_params":
+                    result[key] = _default_map(field.value, shared)
     return result
 
 
