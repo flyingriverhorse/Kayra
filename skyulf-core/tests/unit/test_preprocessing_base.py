@@ -390,6 +390,35 @@ def test_fit_transform_does_not_inherit_caller_peak_history_on_success(
     assert transformer.peak_memory_bytes == 0
 
 
+@pytest.mark.parametrize("fail", [False, True])
+def test_nested_fold_preserves_caller_trace(_isolated_tracemalloc_state: None, fail: bool) -> None:
+    """A fold inside another transformer must leave the external trace and peak intact."""
+    inner = _configurable_apply_failure_transformer()
+    inner._start_memory_trace = False
+
+    class NestedApplier(BaseApplier):
+        def apply(self, df, params):
+            """Run the same fold path during a profiled outer step."""
+            return inner.fit_transform(df, {"fail_apply": fail})
+
+    outer = StatefulTransformer(_AddOneCalculator(), NestedApplier(), node_id="outer")
+    frame = pd.DataFrame({"a": [1, 2]})
+    tracemalloc.start(3)
+    peak = _establish_historical_peak()
+    if fail:
+        with pytest.raises(RuntimeError, match="intentional configurable apply failure"):
+            outer.fit_transform(frame, {})
+    else:
+        result = outer.fit_transform(frame, {})
+        assert isinstance(result, pd.DataFrame)
+        assert result["a"].tolist() == [2, 3]
+
+    assert tracemalloc.is_tracing()
+    assert tracemalloc.get_traceback_limit() == 3
+    assert tracemalloc.get_traced_memory()[1] == peak
+    assert outer.peak_memory_bytes == inner.peak_memory_bytes == 0
+
+
 def test_fit_transform_clears_rows_out_before_reuse_failure() -> None:
     """A failed reuse run must not leak rows_out from a prior successful run."""
     transformer = _configurable_apply_failure_transformer()
