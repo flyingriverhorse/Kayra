@@ -82,6 +82,81 @@ def test_normal_result_is_preserved_and_large_temporal_state_is_not_a_task_value
     assert "temporal_history" not in values["scoring_result"]["result"]["manifest"]
 
 
+@pytest.mark.parametrize("field", ["set_history", "temporal_history", "cdf_recovery_request"])
+@pytest.mark.parametrize("wrapped", [True, False])
+def test_hidden_invalid_history_cannot_publish_scoring_success(field, wrapped):
+    """Stripping a large field must not let invalid notebook results reach downstream tasks."""
+    from skyulf.integrations.databricks.scoring.incremental.scoring_recovery import run_scoring_step
+
+    dbutils, values = task_utils()
+    result = {"manifest": {field: {"value": float("nan")}}}
+    payload = {"result": result} if wrapped else result
+    with pytest.raises(ValueError, match="JSON"):
+        run_scoring_step({"auto_rebuild_on_cdf_expiry": True}, dbutils, lambda: payload)
+    assert not values
+
+
+@pytest.mark.parametrize(
+    "manifest,error",
+    [
+        ({"temporal_history": [float("inf")]}, "JSON"),
+        ({"details": "x" * 50000}, "48 KiB"),
+    ],
+)
+def test_invalid_recovery_result_cannot_release_monitoring(monkeypatch, manifest, error):
+    """Recovery must check the full receipt and compact budget before releasing any values."""
+    from skyulf.integrations.databricks.scoring.incremental import scoring_recovery as module
+
+    dbutils, values = task_utils()
+    dbutils.jobs.taskValues.get.side_effect = [True, recovery_request()]
+    monkeypatch.setattr(module, "_enabled_config", lambda _: ({}, {}))
+    monkeypatch.setattr(module, "validate_monitoring_settings", Mock())
+    monkeypatch.setattr(module, "_recover", lambda *args: {"result": {"manifest": manifest}})
+    registration = {"inventory_table": "workspace.test.inventory", "config": {}}
+    monkeypatch.setattr(module, "register_scoring_monitor", Mock(return_value=registration))
+    with pytest.raises(ValueError, match=error):
+        module.run_cdf_recovery_notebook(None, dbutils, exit_notebook=False)
+    assert not values
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_scoring_publishes_monitoring_once_from_unstripped_manifest(enabled, wrapped):
+    """The monitor needs the original batch evidence even when task values omit it."""
+    from skyulf.integrations.databricks.scoring.incremental.scoring_recovery import run_scoring_step
+
+    dbutils, values = task_utils()
+    result = {"manifest": {"set_history": "x" * 70000}, "commit_version": 7}
+    key = "config" if wrapped else "configs"
+    registration = {"inventory_table": "workspace.test.inventory", key: {}}
+    payload = {"monitoring": registration, **({"result": result} if wrapped else result)}
+    run_scoring_step({"auto_rebuild_on_cdf_expiry": enabled}, dbutils, lambda: payload)
+    requests = [
+        call
+        for call in dbutils.jobs.taskValues.set.call_args_list
+        if call.kwargs["key"] == "monitoring_request"
+    ]
+    assert len(requests) == 1
+    assert values["monitoring_request"]["has_saved_batch"]
+    assert values["monitoring_request"]["commit_version"] == 7
+    assert key in values["monitoring_request"]
+    assert ("scoring_result" in values) == enabled
+
+
+def test_monitor_without_recovery_requires_valid_machine_output():
+    """An opted-in monitor must not observe a batch with a nonfinite continuation."""
+    from skyulf.integrations.databricks.scoring.incremental.scoring_recovery import run_scoring_step
+
+    dbutils, values = task_utils()
+    payload = {
+        "monitoring": {"inventory_table": "workspace.test.inventory", "config": {}},
+        "result": {"manifest": {"temporal_history": float("inf")}},
+    }
+    with pytest.raises(ValueError, match="JSON"):
+        run_scoring_step({}, dbutils, lambda: payload)
+    assert not values
+
+
 @pytest.mark.parametrize("recovered", [False, True])
 def test_report_reads_only_the_branch_that_ran(monkeypatch, recovered):
     """Skipped recovery tasks must not break successful normal score summaries."""

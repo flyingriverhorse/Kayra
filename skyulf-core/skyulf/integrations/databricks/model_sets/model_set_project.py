@@ -745,7 +745,6 @@ def run_model_set_score_notebook(
 ) -> str:
     """Score one frozen set with a fixed role and one controlled champion lookup."""
     from ..observability.monitoring.monitoring_registration import (  # noqa: PLC0415
-        publish_monitoring_request,
         validate_monitoring_settings,
     )
     from ..scoring.incremental.scoring_recovery import run_scoring_step  # noqa: PLC0415
@@ -756,7 +755,6 @@ def run_model_set_score_notebook(
     payload = run_scoring_step(
         config, dbutils, lambda: score_model_set_payload(spark, config, values)
     )
-    publish_monitoring_request(dbutils, payload)
     return notebook_output(
         payload,
         dbutils,

@@ -21,7 +21,6 @@ from ...lifecycle.workflow import (
 )
 from ...observability.monitoring.monitoring_registration import (
     monitoring_destination,
-    publish_monitoring_request,
     register_scoring_monitor,
     validate_monitoring_settings,
 )
@@ -648,7 +647,6 @@ def run_score_notebook(
         registration = register_scoring_monitor(spark, config, values, payload)
         if registration is not None:
             payload["monitoring"] = registration
-            publish_monitoring_request(dbutils, payload)
         return payload
 
     return notebook_output(
