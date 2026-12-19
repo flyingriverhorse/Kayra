@@ -177,7 +177,14 @@ and guarded retraining belong to that child job. The monitoring job's own
 with that key invokes the child job. All projects can link to the same
 `monitoring_dashboard_url`.
 
-For custom inventory-wide SDK runs, select a suitable observation window.
+Each observation window can include up to 100 Delta history entries from the
+prediction table by default. Maintenance operations such as `OPTIMIZE` count
+toward this limit because monitoring checks the window size before it selects
+scoring receipts. If you see `Monitoring window exceeds max_batches.`, check
+the table history for the same time range. In custom SDK runs, choose a shorter
+window or set `MonitorConfig.max_batches` to a higher value, up to 1,000.
+Generated enrollment uses the default.
+
 The inventory limit bounds enrolled
 models, not prediction rows. Refreshing the dashboard does not compute new
 metrics. Each model failure is saved, other models are attempted, and the

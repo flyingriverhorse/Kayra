@@ -79,6 +79,48 @@ def test_maintenance_metadata_is_ignored_but_unreceipted_writes_fail():
         receipt_index([receipt, maintenance | {"operation": "DELETE", "userMetadata": None}])
 
 
+def test_window_counts_maintenance_before_filtering_receipts(monkeypatch):
+    """Maintenance contributes to the Delta history transfer budget even without receipts."""
+    from dataclasses import replace
+
+    from skyulf.integrations.databricks.observability.monitoring import (
+        monitoring_sources as sources,
+    )
+    from skyulf.integrations.databricks.observability.monitoring.monitoring_config import (
+        MonitorConfig,
+    )
+
+    config = MonitorConfig(
+        environment="test",
+        project="history",
+        model_name="a.b.model",
+        model_version="1",
+        source_table="a.b.source",
+        prediction_table="a.b.predictions",
+        execution_engine="spark",
+        reference_namespace="a.b",
+    )
+    end = datetime(2026, 10, 1, tzinfo=UTC)
+    start = end - timedelta(days=1)
+    functions = Mock()
+    functions.col.return_value = start
+    functions.lit.side_effect = lambda value: value
+    monkeypatch.setattr(sources, "importlib", Mock(import_module=Mock(return_value=functions)))
+    history = Mock()
+    monkeypatch.setattr(sources, "history", history)
+    ordered = history.return_value.where.return_value.select.return_value.orderBy.return_value
+    rows = [{"version": i, "operation": "OPTIMIZE", "userMetadata": None} for i in range(101)]
+    ordered.limit.return_value.collect.side_effect = [rows[:100], rows, rows]
+
+    spark = Mock()
+    assert sources.window_receipts(spark, config, start, end) == {}
+    ordered.limit.assert_called_once_with(101)
+    with pytest.raises(ValueError, match="exceeds max_batches"):
+        sources.window_receipts(spark, config, start, end)
+    assert sources.window_receipts(spark, replace(config, max_batches=101), start, end) == {}
+    ordered.limit.assert_called_with(102)
+
+
 def test_late_labels_do_not_move_prediction_snapshot_past_window(monkeypatch):
     """Later prediction replacement cannot erase the population selected for an earlier window."""
     import pandas as pd
