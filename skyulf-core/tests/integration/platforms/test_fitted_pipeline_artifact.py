@@ -86,6 +86,26 @@ def test_local_artifact_preserves_fitted_categorical_predictions(engine: str, tm
     np.testing.assert_allclose(polars_result["prediction"].to_numpy(), expected, rtol=0, atol=1e-10)
 
 
+def test_load_checks_runtime_once_per_artifact(tmp_path, monkeypatch) -> None:
+    """Rebuilding a verified manifest must not reread every installed package version."""
+    from skyulf.inference import fitted_pipeline
+
+    pipeline, _ = _fitted_pipeline("pandas")
+    path = tmp_path / "local-artifact"
+    fitted_pipeline.save_pipeline(pipeline, path)
+    read_runtime = fitted_pipeline.runtime_requirements
+    checks = []
+
+    def record_runtime():
+        """Keep the real package lookup and record its result."""
+        checks.append(read_runtime())
+        return checks[-1]
+
+    monkeypatch.setattr(fitted_pipeline, "runtime_requirements", record_runtime)
+    artifact = fitted_pipeline.load_pipeline(path)
+    assert checks == [artifact.manifest.requirements]
+
+
 def test_local_artifact_rejects_reordered_input(tmp_path) -> None:
     """Reordered raw columns must fail before fitted FE sees a changed schema."""
     from skyulf.inference.fitted_pipeline import load_pipeline, predict_pipeline, save_pipeline

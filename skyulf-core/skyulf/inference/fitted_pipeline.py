@@ -161,6 +161,7 @@ def _manifest(
     use_tuned_thresholds: bool,
     *,
     format_version: Literal[1, 2] = 2,
+    requirements: tuple[tuple[str, str], ...] | None = None,
 ) -> FittedPipelineManifest:
     """Derive metadata from the successful fit rather than caller-supplied labels."""
     raw, features = _recorded_schemas(pipeline)
@@ -186,7 +187,7 @@ def _manifest(
         input_dtypes=tuple(raw.dtypes.get(name, "unknown") for name in raw.columns),
         feature_columns=features.columns,
         feature_dtypes=tuple(features.dtypes.get(name, "unknown") for name in features.columns),
-        requirements=runtime_requirements(),
+        requirements=runtime_requirements() if requirements is None else requirements,
         pipeline_sha256=checksum(payload),
         model_class=f"{type(model).__module__}.{type(model).__qualname__}",
         task="classification" if classification else "regression",
@@ -331,17 +332,15 @@ def load_pipeline(path: str | Path) -> FittedPipelineArtifact:
             raise ValueError("Project preprocessing source checksum mismatch.")
         load_project_module(code)
     pipeline = _load_pipeline_payload(payload, manifest)
-    if (
-        _manifest(
-            pipeline,
-            payload,
-            manifest.use_tuned_thresholds,
-            format_version=manifest.format_version,
-        )
-        # _check_runtime already validated these pins, allowing Python patch differences.
-        .model_copy(update={"requirements": manifest.requirements})
-        != manifest
-    ):
+    reconstructed = _manifest(
+        pipeline,
+        payload,
+        manifest.use_tuned_thresholds,
+        format_version=manifest.format_version,
+        # _check_runtime validated the saved pins, including allowed Python patch differences.
+        requirements=manifest.requirements,
+    )
+    if reconstructed != manifest:
         raise ValueError("Local artifact manifest disagrees with its fitted pipeline.")
     return FittedPipelineArtifact(manifest, pipeline)
 
