@@ -37,6 +37,16 @@ describe('ErrorBoundary', () => {
     expect(screen.getByText(/boom-detail/)).toBeTruthy();
   });
 
+  it('offers a full reload for cached module failures', () => {
+    render(
+      <ErrorBoundary>
+        <Boom throwNow msg="Failed to fetch dynamically imported module: /assets/ModelRegistry-old.js" />
+      </ErrorBoundary>,
+    );
+    expect(screen.getByRole('button', { name: /reload page/i })).toBeVisible();
+    expect(screen.queryByText(/ModelRegistry-old/)).toBeNull();
+  });
+
   it('invokes onError with the caught error', () => {
     const onError = vi.fn();
     render(

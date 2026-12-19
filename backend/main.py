@@ -441,9 +441,13 @@ def _include_routers(app: FastAPI) -> None:
 
     if frontend_index.exists():
 
+        def frontend_shell() -> FileResponse:
+            """Revalidate the entry point after a build replaces its hashed modules."""
+            return FileResponse(str(frontend_index), headers={"Cache-Control": "no-cache"})
+
         @app.get("/", include_in_schema=False)
         async def root():
-            return FileResponse(str(frontend_index))
+            return frontend_shell()
 
         @app.get("/{full_path:path}", include_in_schema=False)
         async def spa_fallback(request: Request, full_path: str):
@@ -452,7 +456,7 @@ def _include_routers(app: FastAPI) -> None:
                 from fastapi import HTTPException
 
                 raise HTTPException(status_code=404, detail="Not Found")
-            return FileResponse(str(frontend_index))
+            return frontend_shell()
 
     else:
 

@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { isModuleLoadError } from '../../core/staleRoute';
 
 export interface ErrorBoundaryProps {
   children: React.ReactNode;
@@ -35,6 +36,10 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   }
 
   reset = (): void => {
+    if (this.state.error && isModuleLoadError(this.state.error)) {
+      window.location.reload();
+      return;
+    }
     this.setState({ error: null });
   };
 
@@ -43,6 +48,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
     if (!error) return this.props.children;
 
     if (this.props.fallback) return this.props.fallback(error, this.reset);
+    const missingModule = isModuleLoadError(error);
 
     return (
       <div
@@ -53,11 +59,13 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
           <div className="mb-3 flex items-center gap-3">
             <AlertTriangle className="h-6 w-6 text-red-600 dark:text-red-400" />
             <h2 className="text-lg font-semibold text-red-900 dark:text-red-100">
-              Something went wrong
+              {missingModule ? 'This page could not load' : 'Something went wrong'}
             </h2>
           </div>
           <p className="mb-4 text-sm text-red-800 dark:text-red-200">
-            {error.message || 'An unexpected error occurred while rendering this view.'}
+            {missingModule
+              ? 'Check your connection and reload the page to get the latest version.'
+              : error.message || 'An unexpected error occurred while rendering this view.'}
           </p>
           <button
             type="button"
@@ -65,7 +73,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             className="inline-flex items-center gap-2 rounded-md bg-red-600 px-3 py-2 text-sm font-medium text-white hover:bg-red-700 focus-ring"
           >
             <RotateCcw className="h-4 w-4" />
-            Try again
+            {missingModule ? 'Reload page' : 'Try again'}
           </button>
         </div>
       </div>
