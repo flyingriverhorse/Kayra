@@ -142,6 +142,18 @@ def test_score_command_requires_safe_manual_context(selection, changes, version,
     assert "Where to look" in html and "databricks bundle run score" not in html
 
 
+def test_endpoint_only_report_does_not_offer_a_batch_job():
+    """An endpoint-only deployment has no batch score job to run."""
+    from skyulf.integrations.databricks.observability.reports.training_summary import (
+        render_training_summary,
+    )
+
+    config = {"score_model_selection": "pinned_version", "prediction_delivery": "endpoint"}
+    client = ArtifactClient({"fit": {**_documents(), "lifecycle/request.json": {"config": config}}})
+    html = render_training_summary(client, "fit", _payload(), bundle_target="test")
+    assert "databricks bundle run score" not in html
+
+
 @pytest.mark.parametrize("enabled,expected", [(False, "Off"), (True, "Unavailable")])
 def test_missing_optional_artifact_uses_frozen_config(enabled, expected):
     """Missing output must not be called disabled when the fit requested it."""

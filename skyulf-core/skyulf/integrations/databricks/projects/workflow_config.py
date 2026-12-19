@@ -469,7 +469,11 @@ def preview_summary(config: dict[str, Any], *, action: str = "score") -> str:
     single model or competition; model-set branches score the set champion instead.
     """
     checked = validate_workflow_config(config, action=action)
-    training_status = _training_status(checked, action)
+    return _preview_summary(checked, _training_status(checked, action))
+
+
+def _preview_summary(checked: dict[str, Any], training_status: str) -> str:
+    """Render the decisions already validated for this action."""
     threshold = checked.get("quality_threshold")
     activation = (
         f"{checked['promotion_policy']}, threshold {threshold}"
@@ -732,6 +736,13 @@ def _preview_explanations(pipeline: dict[str, Any]) -> list[str]:
     return lines
 
 
+def preview_sections(config: dict[str, Any], *, action: str = "score") -> tuple[str, str]:
+    """Build the CLI summary and details from one validated configuration."""
+    checked = validate_workflow_config(config, action=action)
+    status = _training_status(checked, action)
+    return _preview_summary(checked, status), _preview_details(checked, action, status)
+
+
 def preview_workflow_config(config: dict[str, Any], *, action: str = "score") -> str:
     """Describe resolved settings offline using the same preflight as job execution.
 
@@ -740,8 +751,13 @@ def preview_workflow_config(config: dict[str, Any], *, action: str = "score") ->
     This cannot check source values, installed worker dependencies or permissions.
     """
     checked = validate_workflow_config(config, action=action)
+    return _preview_details(checked, action, _training_status(checked, action))
+
+
+def _preview_details(checked: dict[str, Any], action: str, training_status: str) -> str:
+    """Describe the validated workflow without repeating its preflight."""
     cv = CVSpec.from_workflow(checked)
-    lines = _preview_training_source(checked, _training_status(checked, action))
+    lines = _preview_training_source(checked, training_status)
     lines.extend(
         _preview_steps(checked.get("pre_split_steps", []), "  No pre-split cleanup steps.")
     )

@@ -266,14 +266,15 @@ def _model_row(client: Any, identity: dict, origin: str, request: dict | None) -
     return "<tr>" + "".join(f"<td>{cell}</td>" for cell in cells) + "</tr>"
 
 
-def _manual_score_hint(payload: dict, request: dict | None, target: str) -> str:
+def _manual_score_hint(payload: dict, request: dict, target: str) -> str:
     """Offer one run with the actual candidate, never a guessed version or a second handoff."""
-    config = (request or {}).get("config") or {}
+    config = request.get("config") or {}
     if (
         payload.get("action") != "train"
         or payload.get("score_requested") is not False
         or payload.get("recovery_required")
         or "components" in payload
+        or config.get("prediction_delivery") == "endpoint"
         or config.get("score_model_selection") != "pinned_version"
         or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", target)
     ):
@@ -296,7 +297,7 @@ def render_training_summary(
     """Show a per-model index of existing evidence at the top of the final report."""
     origin = _origin(workspace_host)
     request = _document(client, run_id, "lifecycle/request.json")
-    sections = ["<h2>Where to look</h2>", _manual_score_hint(payload, request, bundle_target)]
+    sections = ["<h2>Where to look</h2>", _manual_score_hint(payload, request or {}, bundle_target)]
     candidate = payload.get("model_set_candidate")
     if candidate:
         sections.append(
