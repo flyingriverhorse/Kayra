@@ -31,23 +31,12 @@ except ImportError:
     XGBOOST_AVAILABLE = False
 
 try:
-    import lightgbm as _lgb  # ty: ignore[unresolved-import]
     from lightgbm import LGBMClassifier  # ty: ignore[unresolved-import]
 
+    from ._lightgbm import _SilentLgbmLogger as _SilentLgbmLogger
+    from ._lightgbm import resolve_sampling_frequency
+
     LIGHTGBM_AVAILABLE = True
-
-    # LightGBM 4.x emits C++ stderr warnings ("No further splits with positive
-    # gain", auto col-wise info, etc.) that the `verbose=-1` constructor param
-    # does not always silence. Register a no-op logger so all native messages
-    # are intercepted by Python and dropped. Safe to call multiple times.
-    class _SilentLgbmLogger:
-        def info(self, msg: str) -> None:
-            pass
-
-        def warning(self, msg: str) -> None:
-            pass
-
-    _lgb.register_logger(_SilentLgbmLogger())  # ty: ignore[unresolved-attribute]
 except ImportError:
     LIGHTGBM_AVAILABLE = False
 
@@ -55,7 +44,6 @@ from ..core.meta.decorators import node_meta
 from ..registry import NodeRegistry
 from ..types import DEFAULT_RANDOM_STATE
 from ._boosting_progress import LightGBMIterationAdapter, XgboostIterationAdapter
-from ._lightgbm import resolve_sampling_frequency
 from ._sklearn_compat import normalize_logistic_regression_params
 from .sklearn_wrapper import SklearnApplier, SklearnCalculator
 

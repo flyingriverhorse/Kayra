@@ -1,6 +1,9 @@
 """LightGBM row sampling must affect direct fits and cloned tuning candidates."""
 
 import pickle
+import subprocess
+import sys
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -8,14 +11,35 @@ import pytest
 from sklearn.base import clone
 from sklearn.datasets import make_classification, make_regression
 
+lgb = pytest.importorskip("lightgbm")
+
 from skyulf.modeling import classification, regression
 from skyulf.modeling._tuning.engine import TuningCalculator
 from skyulf.modeling._tuning.schemas import TuningConfig
 from skyulf.modeling.hyperparameters import get_default_search_space
 
-lgb = pytest.importorskip("lightgbm")
-
 pytestmark = pytest.mark.filterwarnings("ignore:.*valid feature names.*:UserWarning")
+
+
+def test_lightgbm_logger_registered_once():
+    """Importing both model families must set the process-wide native logger only once."""
+    script = """
+from unittest.mock import patch
+import lightgbm
+
+with patch.object(lightgbm, "register_logger", wraps=lightgbm.register_logger) as register:
+    from skyulf.modeling import classification, regression
+    assert classification.LIGHTGBM_AVAILABLE and regression.LIGHTGBM_AVAILABLE
+    register.assert_called_once()
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=Path(__file__).resolve().parents[2],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.fixture(params=["classification", "regression"])
