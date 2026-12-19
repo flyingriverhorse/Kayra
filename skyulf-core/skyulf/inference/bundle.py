@@ -321,7 +321,9 @@ def save_bundle(
 ) -> None:
     """Write a new bundle directory; refuse to overwrite an existing path."""
     metadata, _ = _validate_in_memory(bundle, _options(options))
-    write_payloads(path, metadata, bundle.feature_state, bundle.model_payload)
+    write_payloads(
+        path, metadata, {"features.json": bundle.feature_state, "model.pkl": bundle.model_payload}
+    )
 
 
 def load_bundle(path: str | Path, *, options: ExecutionOptions | None = None) -> InferenceBundle:

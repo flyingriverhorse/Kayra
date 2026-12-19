@@ -52,6 +52,21 @@ def _fitted_pipeline(engine: str) -> tuple[SkyulfPipeline, pd.DataFrame]:
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_pipeline_save_uses_the_versioned_artifact(engine, tmp_path):
+    """The convenience API and the library must read each other's versioned exports."""
+    from skyulf.inference import load_pipeline, save_pipeline
+
+    pipeline, _ = _fitted_pipeline(engine)
+    path = tmp_path / "model"
+    pipeline.save(path)
+    assert load_pipeline(path).pipeline.fitted_engine == engine
+    with pytest.raises(FileExistsError):
+        pipeline.save(path)
+    save_pipeline(pipeline, tmp_path / "second")
+    assert SkyulfPipeline.load(tmp_path / "second").fingerprint() == pipeline.fingerprint()
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_fit_engine_survives_existing_pipeline_round_trip(engine: str, tmp_path) -> None:
     """MLflow packaging must know which local engine produced the fitted state."""
     pipeline, _ = _fitted_pipeline(engine)

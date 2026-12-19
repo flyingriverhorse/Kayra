@@ -9,15 +9,11 @@ from ..core.portable_state import _bad_constant, _unique_object
 from ._manifest import BundleManifest
 
 
-def write_payloads(path: str | Path, metadata: bytes, features: bytes, model: bytes) -> None:
-    """Publish three fixed-name files into a new caller-selected directory."""
+def write_payloads(path: str | Path, metadata: bytes, payloads: dict[str, bytes]) -> None:
+    """Write a manifest and the format's fixed payloads without replacing an artifact."""
     destination = Path(path)
     destination.mkdir(parents=True, exist_ok=False)
-    for name, content in (
-        ("manifest.json", metadata),
-        ("features.json", features),
-        ("model.pkl", model),
-    ):
+    for name, content in (("manifest.json", metadata), *payloads.items()):
         with (destination / name).open("xb") as stream:
             stream.write(content)
 

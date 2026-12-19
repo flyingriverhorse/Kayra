@@ -30,7 +30,8 @@ from ..preprocessing._exclusion import is_exclusion_step
 from ..preprocessing._target_labels import original_labels
 from ._manifest import checksum, label_dtype, runtime_mismatch, runtime_requirements
 from ._model_requirements import native_model_requirements
-from ._storage import parse_manifest, read_bounded
+from ._storage import parse_manifest, read_bounded, write_payloads
+from .bundle import InferenceBundle, save_bundle
 from .project_code import MAX_PROJECT_SOURCE_BYTES, load_project_module, project_source_digest
 from .project_dependencies import (
     parse_project_requirements,
@@ -240,9 +241,20 @@ def _check_runtime(manifest: FittedPipelineManifest) -> None:
 
 
 def save_pipeline(
-    pipeline: SkyulfPipeline, path: str | Path, *, use_tuned_thresholds: bool = False
+    pipeline: SkyulfPipeline | InferenceBundle,
+    path: str | Path,
+    *,
+    use_tuned_thresholds: bool = False,
 ) -> None:
-    """Write version 2 with the decision policy inside the checksummed pickle payload."""
+    """Save a fitted pipeline or a prebuilt portable bundle in a new directory.
+
+    A bundle already contains its decision policy. Load it with ``load_bundle``.
+    """
+    if isinstance(pipeline, InferenceBundle):
+        if use_tuned_thresholds:
+            raise ValueError("A portable bundle already has a fixed threshold policy.")
+        save_bundle(pipeline, path)
+        return
     if type(pipeline) is not SkyulfPipeline:
         raise TypeError("Expected a fitted SkyulfPipeline.")
     _recorded_schemas(pipeline)
@@ -259,14 +271,10 @@ def save_pipeline(
     metadata = _manifest_bytes(manifest)
     if len(metadata) > _MAX_MANIFEST_BYTES:
         raise ValueError("Local pipeline manifest exceeds the size limit.")
-    destination = Path(path)
-    destination.mkdir(parents=True, exist_ok=False)
-    (destination / "manifest.json").write_bytes(metadata)
-    (destination / "pipeline.pkl").write_bytes(payload)
+    payloads = {"pipeline.pkl": payload}
     if manifest.project_source_sha256 is not None:
-        (destination / "preprocessing.py").write_text(
-            pipeline.config["project_python_source"], encoding="utf-8", newline="\n"
-        )
+        payloads["preprocessing.py"] = pipeline.config["project_python_source"].encode("utf-8")
+    write_payloads(path, metadata, payloads)
 
 
 def _manifest_bytes(manifest: FittedPipelineManifest) -> bytes:

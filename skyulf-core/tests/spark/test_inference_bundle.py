@@ -27,6 +27,18 @@ from skyulf.preprocessing import _feature_state
 from skyulf.preprocessing.pipeline import FeatureEngineer
 
 
+def test_shared_save_api_preserves_portable_bundle(fitted_regression_pipeline, tmp_path):
+    """The common writer must preserve Spark payloads and their frozen decision policy."""
+    from skyulf.inference import save_pipeline
+
+    bundle = build_bundle(fitted_regression_pipeline, input_stage="raw", feature_order=("x", "z"))
+    save_pipeline(bundle, tmp_path / "portable")
+    assert load_bundle(tmp_path / "portable") == bundle
+    with pytest.raises(ValueError, match="threshold"):
+        save_pipeline(bundle, tmp_path / "other", use_tuned_thresholds=True)
+    assert not (tmp_path / "other").exists()
+
+
 @pytest.mark.parametrize("stage", ["raw", "features"])
 def test_round_trip_preserves_predictions(fitted_regression_pipeline, raw_frame, tmp_path, stage):
     """Loading must preserve the same prediction function without applying FE twice."""
