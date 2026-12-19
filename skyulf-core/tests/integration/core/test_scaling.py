@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 import polars as pl
 import pytest
-from sklearn.preprocessing import StandardScaler
+from sklearn.preprocessing import MaxAbsScaler, MinMaxScaler, RobustScaler, StandardScaler
 from tests.utils.dataset_loader import load_sample_dataset
 from tests.utils.test_case_loader import TestCaseLoader
 
@@ -53,6 +53,34 @@ def _fit_apply(
     params = calculator.fit(df, config)
     out = applier.apply(df, params)
     return out, params
+
+
+@pytest.mark.parametrize(
+    "calculator,applier,reference",
+    [
+        (StandardScalerCalculator, StandardScalerApplier, StandardScaler),
+        (RobustScalerCalculator, RobustScalerApplier, RobustScaler),
+        (MinMaxScalerCalculator, MinMaxScalerApplier, MinMaxScaler),
+        (MaxAbsScalerCalculator, MaxAbsScalerApplier, MaxAbsScaler),
+    ],
+)
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_scalers_preserve_nullable_column_order_and_inverse_values(
+    calculator, applier, reference, engine
+):
+    """Inverting saved scaling with sklearn must restore each feature and its missing positions."""
+    data = pd.DataFrame({"x": [-3.0, None, 2.0, 9.0], "id": [3, 0, 2, 1], "fixed": [5.0] * 4})
+    columns = ["fixed", "x"]
+    expected = data[columns].to_numpy()
+    scaler = reference().fit(expected)
+    frame = pl.from_pandas(data) if engine == "polars" else data
+    state = calculator().fit(frame, {"columns": columns})
+    result = applier().apply(frame, state)
+    assert list(result.columns) == ["x", "id", "fixed"]
+    assert result["id"].to_list() == [3, 0, 2, 1]
+    scaled = result[columns].to_numpy()
+    np.testing.assert_allclose(scaled, scaler.transform(expected))
+    np.testing.assert_allclose(scaler.inverse_transform(scaled), expected)
 
 
 # ---------------------------------------------------------------------------
