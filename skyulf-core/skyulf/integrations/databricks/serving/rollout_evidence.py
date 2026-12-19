@@ -18,6 +18,7 @@ from ..observability.monitoring.serving.serving_observation import spark_dtype
 from ..observability.monitoring.serving.serving_payloads import (
     REQUEST_KEY,
     ROW_KEY,
+    IncompleteServingEvidence,
     parse_serving_payloads,
 )
 from ..observability.monitoring.serving.serving_sources import (
@@ -132,19 +133,26 @@ def _gates_verdict(gates: list[dict]) -> tuple[str, str]:
     return "PASS", "Measured quality passes configured absolute gates."
 
 
-def _comparison_verdict(report: Any, state: RolloutState, digest: str) -> tuple[str, str]:
+def _comparison_verdict(
+    report: Any, state: RolloutState, digest: str, details: dict[str, Any]
+) -> tuple[str, str]:
     """Re-evaluate saved numeric gates rather than trusting a caller's eligible flag."""
     if (report.model_name, report.candidate_version, report.champion_version) != (
         state.challenger_model_name,
         state.challenger_model_version,
         state.champion_model_version,
     ) or state.champion_model_name != state.challenger_model_name:
-        return "HOLD", "Saved comparison differs from the pinned model pair."
-    if comparison_digest(report) != digest:
-        return "HOLD", "Saved comparison digest differs from the requested evidence."
-    validate_quality_policy(report.metric, report.quality_threshold, report.quality_gates)
-    validate_coverage_policy(report.min_scored_fraction, report.max_coverage_drop)
-    verdict = _gates_verdict(quality_gate_results(report))
+        mismatch = "Saved comparison differs from the pinned model pair."
+    elif comparison_digest(report) != digest:
+        mismatch = "Saved comparison digest differs from the requested evidence."
+    else:
+        mismatch = None
+        validate_quality_policy(report.metric, report.quality_threshold, report.quality_gates)
+        validate_coverage_policy(report.min_scored_fraction, report.max_coverage_drop)
+    details["quality_gates"] = quality_gate_results(report)
+    if mismatch:
+        return "HOLD", mismatch
+    verdict = _gates_verdict(details["quality_gates"])
     if verdict[0] == "PASS" and report.eligible is not True:
         return "FAIL", "Saved comparison does not admit the candidate improvement."
     return verdict
@@ -155,7 +163,11 @@ def _ready(client: Any, plan: RolloutEndpointPlan, percentage: int) -> bool:
     endpoint = api_transport(client)(
         method="GET", path=f"/api/2.0/serving-endpoints/{plan.champion.spec.endpoint_name}"
     )
-    return rollout_endpoint_ready(endpoint, plan, challenger_percentage=percentage)
+    try:
+        return rollout_endpoint_ready(endpoint, plan, challenger_percentage=percentage)
+    except ValueError:
+        # A concurrent reconfiguration invalidates this smoke check. Transport errors propagate.
+        return False
 
 
 def _smoke(client: Any, plan: RolloutEndpointPlan, records: Sequence[Mapping[str, Any]]) -> dict:
@@ -184,10 +196,12 @@ def _smoke(client: Any, plan: RolloutEndpointPlan, records: Sequence[Mapping[str
 def _validate_smoke_response(response: Any, role: str, count: int, schema: tuple) -> None:
     """Reject wrong attribution, missing rows, unavailable predictions and malformed scalars."""
     if not isinstance(response, dict) or response.get("served-model-name") != role:
-        raise ValueError("Smoke response does not attest the targeted served model.")
+        raise IncompleteServingEvidence("Smoke response does not attest the targeted served model.")
     rows = response.get("predictions")
     if not isinstance(rows, list) or len(rows) != count:
-        raise ValueError("Smoke response predictions differ from the requested row count.")
+        raise IncompleteServingEvidence(
+            "Smoke response predictions differ from the requested row count."
+        )
     _validate_smoke_rows(rows, schema)
 
 
@@ -195,11 +209,18 @@ def _validate_smoke_rows(rows: list, schema: tuple) -> None:
     """Require predictions while allowing null explanations for predicted outcomes."""
     names = {name for name, _ in schema}
     if any(not isinstance(row, dict) or set(row) != names for row in rows):
-        raise ValueError("Smoke response predictions differ from the saved output schema.")
+        raise IncompleteServingEvidence(
+            "Smoke response predictions differ from the saved output schema."
+        )
     for row in rows:
         _validate_smoke_outcomes(row)
-    validate_json_rows(rows)
-    validate_schema_rows(rows, schema)
+    try:
+        validate_json_rows(rows)
+        validate_schema_rows(rows, schema)
+    except ValueError as exc:
+        raise IncompleteServingEvidence(
+            "Smoke response contains invalid prediction values."
+        ) from exc
 
 
 def _validate_smoke_outcomes(row: dict[str, Any]) -> None:
@@ -208,12 +229,16 @@ def _validate_smoke_outcomes(row: dict[str, Any]) -> None:
         if name == "exclusion_reason" or name.endswith("__exclusion_reason"):
             status = name.removesuffix("exclusion_reason") + "scoring_status"
             if value is not None or row.get(status) != "predicted":
-                raise ValueError("Smoke response scoring outcomes are unavailable or inconsistent.")
+                raise IncompleteServingEvidence(
+                    "Smoke response scoring outcomes are unavailable or inconsistent."
+                )
         elif name == "scoring_status" or name.endswith("__scoring_status"):
             if value != "predicted":
-                raise ValueError("Smoke response scoring outcomes are unavailable or inconsistent.")
+                raise IncompleteServingEvidence(
+                    "Smoke response scoring outcomes are unavailable or inconsistent."
+                )
         elif value is None:
-            raise ValueError("Smoke response predictions are unavailable.")
+            raise IncompleteServingEvidence("Smoke response predictions are unavailable.")
 
 
 def observe_bootstrap_rollout(
@@ -245,8 +270,7 @@ def observe_bootstrap_rollout(
             comparison_sha256,
             registry_uri=registry_uri,
         )
-        verdict, reason = _comparison_verdict(report, state, comparison_sha256)
-        details["quality_gates"] = quality_gate_results(report)
+        verdict, reason = _comparison_verdict(report, state, comparison_sha256, details)
         if verdict != "PASS":
             return _result(state, now, verdict, reason, details)
         if not _ready(client, plan, 0):
@@ -254,7 +278,7 @@ def observe_bootstrap_rollout(
         details["smoke"] = _smoke(client, plan, records)
         if not _ready(client, plan, 0):
             return _result(state, now, "HOLD", "Endpoint changed during smoke.", details)
-    except (ValueError, RuntimeError) as exc:
+    except IncompleteServingEvidence as exc:
         return _result(state, now, "HOLD", str(exc), details)
     return _result(
         state,
@@ -308,7 +332,10 @@ def _read_stage(
         end=now,
     )
     verify_serving_payload_snapshot(spark, config.source_table, source)
-    finite_json_digest(summary)
+    try:
+        finite_json_digest(summary)
+    except ValueError as exc:
+        raise IncompleteServingEvidence("Serving metrics must be finite.") from exc
     return predictions, source, summary, observed
 
 
@@ -446,5 +473,5 @@ def observe_live_rollout(
             verdict, reason = _gates_verdict(gates)
         verify_serving_payload_snapshot(spark, config.source_table, source)
         return _result(state, now, verdict, reason, details)
-    except (ValueError, RuntimeError) as exc:
+    except IncompleteServingEvidence as exc:
         return _result(state, now, "HOLD", str(exc), details)

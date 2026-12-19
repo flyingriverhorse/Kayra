@@ -8,6 +8,7 @@ from ....data.delta_io.delta import table_identity
 from ....shared._contracts import table_name
 from ..monitoring_config import json_digest, qualified_name
 from ..monitoring_sources import read_snapshot, snapshot_at
+from .serving_payloads import IncompleteServingEvidence
 
 # Older endpoints log request_date/request_time inside `attributes`.
 _ATTRIBUTE_PROJECTION = (
@@ -133,7 +134,9 @@ def verify_serving_payload_snapshot(spark: Any, source_table: str, evidence: dic
         if key in evidence
     }
     if view != expected:
-        raise ValueError("Serving payload view definition changed during observation.")
+        raise IncompleteServingEvidence(
+            "Serving payload view definition changed during observation."
+        )
     identity = table_identity(spark, physical)
     if identity != evidence["source_table_id"] or identity != evidence["prediction_table_id"]:
-        raise ValueError("Serving inference table was replaced during observation.")
+        raise IncompleteServingEvidence("Serving inference table was replaced during observation.")

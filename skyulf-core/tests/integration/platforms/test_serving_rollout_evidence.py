@@ -96,9 +96,13 @@ def bootstrap(plans, monkeypatch):
     return api, plan, report, client, calls, endpoint
 
 
-def test_bootstrap_uses_saved_gates_and_both_targeted_responses(bootstrap):
+def test_bootstrap_uses_saved_gates_and_both_targeted_responses(bootstrap, monkeypatch):
     """Zero-percent candidate smoke must bypass traffic routing and attest both entity names."""
+    from unittest.mock import Mock
+
     api, plan, report, client, calls, _ = bootstrap
+    gates = Mock(wraps=api.quality_gate_results)
+    monkeypatch.setattr(api, "quality_gate_results", gates)
     result = api.observe_bootstrap_rollout(
         client,
         object(),
@@ -111,6 +115,7 @@ def test_bootstrap_uses_saved_gates_and_both_targeted_responses(bootstrap):
     )
     assert result.evidence.verdict == "PASS"
     assert result.evidence.kind == "BOOTSTRAP"
+    gates.assert_called_once_with(report)
     assert {call["path"].split("/")[-2] for call in calls if call["method"] == "POST"} == {
         "champion",
         "challenger",
@@ -222,7 +227,7 @@ def test_bootstrap_rejects_unattributed_or_invalid_smoke(bootstrap, response):
         records=[{"x": 1.0}],
         now=NOW,
     )
-    assert result.evidence.verdict != "PASS"
+    assert result.evidence.verdict == "HOLD"
 
 
 @pytest.mark.parametrize(
@@ -379,6 +384,52 @@ def _observe(live, **changes):
         now=NOW,
         **changes,
     )
+
+
+@pytest.mark.parametrize("error", [ValueError, RuntimeError])
+@pytest.mark.parametrize(
+    "step", ["load_candidate_evidence", "quality_gate_results", "_ready", "transport"]
+)
+def test_bootstrap_producer_failure_is_not_a_hold(bootstrap, monkeypatch, step, error):
+    """A broken comparison, evaluator or endpoint must fail the job before traffic changes."""
+    api, plan, report, client, _, _ = bootstrap
+
+    def fail(*args, **kwargs):
+        """Stand in for an unexpected provider failure with a private diagnostic."""
+        raise error("internal detail")
+
+    if step == "transport":
+        monkeypatch.setattr(client.api_client, "do", fail)
+    else:
+        monkeypatch.setattr(api, step, fail)
+    with pytest.raises(error, match="internal detail"):
+        api.observe_bootstrap_rollout(
+            client,
+            object(),
+            plan,
+            _state(0),
+            comparison_sha256=comparison_digest(report),
+            registry_uri="databricks-uc",
+            records=[{"x": 1.0}],
+            now=NOW,
+        )
+
+
+@pytest.mark.parametrize("error", [ValueError, RuntimeError])
+@pytest.mark.parametrize(
+    "step",
+    ["parse_serving_payloads", "build_spark_performance_report", "evaluate_quality_gates"],
+)
+def test_live_producer_failure_is_not_a_hold(live, monkeypatch, step, error):
+    """Unexpected schema or evaluation failures must not look like missing evidence."""
+
+    def fail(*args, **kwargs):
+        """Reject a broken provider after stage and policy validation."""
+        raise error("internal detail")
+
+    monkeypatch.setattr(live[0], step, fail)
+    with pytest.raises(error, match="internal detail"):
+        _observe(live)
 
 
 def test_live_exact_stage_metrics_and_physical_evidence(live):
@@ -559,13 +610,35 @@ def test_key_only_native_requests_use_admitted_source_schema(live):
     assert context["calls"][0]["input_columns"] == (("id", "long"),)
 
 
+def test_live_missing_payload_columns_fail_the_job(live, monkeypatch):
+    """An incompatible telemetry schema needs repair rather than a retry tomorrow."""
+    from skyulf.integrations.databricks.observability.monitoring.serving import serving_payloads
+
+    monkeypatch.setattr(serving_payloads, "_spark_functions", lambda: None)
+    monkeypatch.setattr(live[0], "parse_serving_payloads", serving_payloads.parse_serving_payloads)
+    monkeypatch.setattr(
+        live[0], "read_serving_payload_snapshot", lambda *args: (SimpleNamespace(columns=[]), {})
+    )
+    with pytest.raises(ValueError, match="missing required columns"):
+        _observe(live)
+
+
 def test_sampled_or_truncated_capture_holds(live, monkeypatch):
     """Existing strict telemetry parser errors cannot be converted into healthy metrics."""
     api = live[0]
 
+    from unittest.mock import MagicMock
+
+    from skyulf.integrations.databricks.observability.monitoring.serving import serving_payloads
+
+    functions = MagicMock()
+    monkeypatch.setattr(serving_payloads, "_spark_functions", lambda: functions)
+
     def reject(*args, **kwargs):
-        """Represent the native parser's concrete sampled-capture rejection."""
-        raise ValueError("sampling prevents complete serving observation")
+        """Run the capture checks with only the sampling flag raised."""
+        frame = MagicMock()
+        frame.agg.return_value.first.return_value = (0, 1, 0, 0)
+        serving_payloads._check_capture(frame)
 
     monkeypatch.setattr(api, "parse_serving_payloads", reject)
     result = _observe(live)
@@ -628,11 +701,13 @@ def test_changed_endpoint_after_smoke_holds(bootstrap):
 def test_replaced_physical_source_holds(live, monkeypatch):
     """A table identity change during the stage observation invalidates otherwise healthy measurements."""
 
-    def reject(*args, **kwargs):
-        """Represent the shared pinned snapshot helper's actual replacement rejection."""
-        raise ValueError("Serving inference table was replaced during observation.")
+    from skyulf.integrations.databricks.observability.monitoring.serving import serving_sources
 
-    monkeypatch.setattr(live[0], "verify_serving_payload_snapshot", reject)
+    monkeypatch.setattr(serving_sources, "_source_binding", lambda *args: ("physical", {}, ()))
+    monkeypatch.setattr(serving_sources, "table_identity", lambda *args: "replacement-id")
+    monkeypatch.setattr(
+        live[0], "verify_serving_payload_snapshot", serving_sources.verify_serving_payload_snapshot
+    )
     assert _observe(live).evidence.verdict == "HOLD"
 
 
