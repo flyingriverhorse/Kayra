@@ -147,13 +147,31 @@ def test_supervised_context_does_not_enable_other_engines(node):
 
 
 @pytest.mark.parametrize("node", ["OrdinalEncoder", "TargetEncoder"])
-@pytest.mark.parametrize("damage", ["unfitted", "feature_count", "category_width", "override"])
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("width", [True, 1.0, np.array([1]), np.timedelta64(1, "D")])
+def test_saved_encoder_requires_integer_feature_count(node, engine, width):
+    """Malformed widths that compare equal to one cannot certify a single input column."""
+    state = _record(node, engine)["artifact"]
+    encoder = state["encoder_object"]
+    encoder.n_features_in_ = np.int64(1)
+    assert get_inference_capability(node, {}, state, engine=engine) is not None
+    encoder.n_features_in_ = width
+    with pytest.raises(ValueError, match="feature count"):
+        get_inference_capability(node, {}, state, engine=engine)
+
+
+@pytest.mark.parametrize("node", ["OrdinalEncoder", "TargetEncoder"])
+@pytest.mark.parametrize(
+    "damage", ["unfitted", "missing", "feature_count", "category_width", "override"]
+)
 def test_saved_estimator_contract_rejects_malformed_execution_state(node, damage):
     """An estimator identity alone cannot certify unfitted, inconsistent or overridden execution."""
     state = _record(node, "pandas")["artifact"]
     encoder = state["encoder_object"]
     if damage == "unfitted":
         state["encoder_object"] = type(encoder)()
+    elif damage == "missing":
+        del encoder.n_features_in_
     elif damage == "feature_count":
         encoder.n_features_in_ = 2
     elif damage == "category_width":

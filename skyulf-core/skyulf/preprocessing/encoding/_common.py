@@ -5,6 +5,7 @@ import re
 import unicodedata
 from typing import Any
 
+import numpy as np
 import polars as pl
 
 from ...engines import EngineName, get_engine
@@ -12,6 +13,13 @@ from ...utils import is_decimal_series
 from .._schema import SkyulfSchema
 
 logger = logging.getLogger(__name__)
+
+
+def matches_feature_count(value: Any, expected: int) -> bool:
+    """Require a Python or NumPy integer even for a single fitted input column."""
+    if isinstance(value, np.generic) and value.dtype.kind in "iu":
+        value = int(value)
+    return type(value) is int and value == expected
 
 
 def encoded_columns_schema(

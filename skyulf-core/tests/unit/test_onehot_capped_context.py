@@ -171,6 +171,8 @@ def test_onehot_numpy_integral_caps_match_native_integer(engine, cap):
         ("_default_to_infrequent_mappings", []),
         ("_infrequent_enabled", False),
         ("_infrequent_enabled", 1),
+        ("n_features_in_", 2.0),
+        ("n_features_in_", np.array([2])),
         ("_n_features_outs", [7, 2]),
         ("_n_features_outs", [2.0, 1.0]),
         ("_n_features_outs", [2, True]),

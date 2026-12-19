@@ -20,7 +20,12 @@ from .._fitted_validation import _columns, _fields, _scalar, fitted_columns
 from .._output_names import validate_generated_column_names
 from ..base import BaseApplier, BaseCalculator, apply_method, fit_method
 from ..dispatcher import apply_dual_engine, fit_dual_engine
-from ._common import _category_slug, _exclude_target_column, detect_categorical_columns
+from ._common import (
+    _category_slug,
+    _exclude_target_column,
+    detect_categorical_columns,
+    matches_feature_count,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -528,7 +533,9 @@ def _check_encoder(encoder: Any, columns: list[str], fixed_categories: bool = Fa
         expected.update({"_infrequent_indices", "_default_to_infrequent_mappings"})
     _fields(vars(encoder), expected)
     _encoder_options(encoder, fixed_categories)
-    if encoder.drop not in (None, "first") or encoder.n_features_in_ != len(columns):
+    if encoder.drop not in (None, "first") or not matches_feature_count(
+        encoder.n_features_in_, len(columns)
+    ):
         raise ValueError("Encoder feature count or dropped-category policy disagrees.")
     _encoder_categories(encoder, columns)
 

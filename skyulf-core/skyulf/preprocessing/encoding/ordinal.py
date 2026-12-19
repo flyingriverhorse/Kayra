@@ -24,7 +24,12 @@ from .._category_keys import (
 from .._fitted_validation import local_state_fields
 from .._schema import SkyulfSchema
 from ..base import BaseApplier, BaseCalculator, apply_method, fit_method
-from ._common import _parse_categories_order, detect_categorical_columns, encoded_columns_schema
+from ._common import (
+    _parse_categories_order,
+    detect_categorical_columns,
+    encoded_columns_schema,
+    matches_feature_count,
+)
 from ._target import apply_target_encoder, fit_target_encoder
 
 # -----------------------------------------------------------------------------
@@ -177,7 +182,7 @@ def _validate_ordinal_encoder(encoder: Any, count: int) -> list[int]:
         raise ValueError("Expected a fitted OrdinalEncoder.")
     if any(callable(value) for key, value in vars(encoder).items() if key != "dtype"):
         raise ValueError("Overridden ordinal estimator methods are unsupported.")
-    if encoder.n_features_in_ != count:
+    if not matches_feature_count(encoder.n_features_in_, count):
         raise ValueError("Fitted ordinal feature count disagrees.")
     categories = encoder.categories_
     if not isinstance(categories, (list, tuple)) or len(categories) != count:

@@ -30,6 +30,7 @@ from ._common import (
     _extract_target,
     detect_categorical_columns,
     encoded_columns_schema,
+    matches_feature_count,
 )
 
 logger = logging.getLogger(__name__)
@@ -134,7 +135,7 @@ def _target_apply_pandas(X: Any, y: Any, params: dict[str, Any]) -> tuple[Any, A
 
 def _validate_target_categories(encoder: Any, count: int) -> None:
     """Check feature/category axes without interpreting or coercing learned scalar labels."""
-    if encoder.n_features_in_ != count:
+    if not matches_feature_count(encoder.n_features_in_, count):
         raise ValueError("Fitted target encoder feature count disagrees.")
     categories = encoder.categories_
     if not isinstance(categories, (list, tuple)) or len(categories) != count:
