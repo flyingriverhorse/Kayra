@@ -153,8 +153,9 @@ def test_local_artifact_rejects_reordered_input(tmp_path) -> None:
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("tuned", [False, True])
 def test_local_artifact_preserves_class_probabilities_and_tuned_threshold(
-    engine: str, tmp_path
+    engine: str, tmp_path, tuned
 ) -> None:
     """Class labels, probability positions and explicit tuned decisions must survive saving."""
     from skyulf.inference.fitted_pipeline import load_pipeline, predict_pipeline, save_pipeline
@@ -163,23 +164,36 @@ def test_local_artifact_preserves_class_probabilities_and_tuned_threshold(
         {"x": [-3.0, -2.0, -1.0, 1.0, 2.0, 3.0], "label": ["no", "no", "no", "yes", "yes", "yes"]}
     )
     native_train = pl.from_pandas(train) if engine == "polars" else train
-    pipeline = SkyulfPipeline({"preprocessing": [], "modeling": {"type": "logistic_regression"}})
+    pipeline = SkyulfPipeline(
+        {
+            "preprocessing": [
+                {"name": "scale", "transformer": "StandardScaler", "params": {"columns": ["x"]}}
+            ],
+            "modeling": {"type": "logistic_regression"},
+        }
+    )
     pipeline.fit(SplitDataset(train=native_train, test=native_train.head(0)), target_column="label")
     query = pd.DataFrame({"x": [-2.5, -0.25, 0.25, 2.5]})
     native_query = pl.from_pandas(query) if engine == "polars" else query
     pipeline.optimize_thresholds(
         native_query, np.array(["no", "yes", "yes", "yes"]), accuracy_score, grid_points=5
     )
-    expected = np.asarray(pipeline.predict(native_query, use_tuned_thresholds=True))
+    expected = np.asarray(pipeline.predict(native_query, use_tuned_thresholds=tuned))
+    features = pipeline.feature_engineer.transform(native_query, preserve_rows=True)
+    expected_probabilities = np.asarray(pipeline._predict_proba_transformed(features))
     path = tmp_path / "classified"
-    save_pipeline(pipeline, path, use_tuned_thresholds=True)
+    save_pipeline(pipeline, path, use_tuned_thresholds=tuned)
     loaded = load_pipeline(path)
-    actual = predict_pipeline(query, loaded)
+    engineer = loaded.pipeline.feature_engineer
+    with patch.object(engineer, "transform", wraps=engineer.transform) as transform:
+        actual = predict_pipeline(query, loaded)
+        transform.assert_called_once()
 
     assert loaded.manifest.classes == ("no", "yes")
-    assert loaded.manifest.use_tuned_thresholds is True
+    assert loaded.manifest.use_tuned_thresholds is tuned
     assert actual.columns.tolist() == ["prediction", "probability_0", "probability_1"]
     np.testing.assert_array_equal(actual["prediction"].to_numpy(), expected)
+    np.testing.assert_allclose(actual.filter(like="probability_"), expected_probabilities)
     np.testing.assert_allclose(actual[["probability_0", "probability_1"]].sum(axis=1), 1.0)
 
 

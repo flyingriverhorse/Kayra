@@ -786,6 +786,11 @@ class SkyulfPipeline:
                 preprocessing step or model changes the number of input rows;
                 or if a built-in temporal step reorders them.
         """
+        transformed = self._transform_for_prediction(data)
+        return self._predict_transformed(transformed, use_tuned_thresholds=use_tuned_thresholds)
+
+    def _transform_for_prediction(self, data: pd.DataFrame | pl.DataFrame | SkyulfDataFrame) -> Any:
+        """Validate raw inputs and prepare one feature frame for all prediction outputs."""
         if not (self.model_estimator and self.model_estimator.model is not None):
             raise ValueError("Pipeline not fitted or no model configured.")
 
@@ -795,16 +800,12 @@ class SkyulfPipeline:
                 "used during fit(); drop it before calling predict()."
             )
 
-        # 1. Feature Engineering (Transform only)
         if self._inference_schemas is not None:
             input_schema = SkyulfSchema.from_dataframe(data).drop(
                 _tuning_ordering_columns(self.feature_engineer)
             )
             validate_schema(self._inference_schemas[0], input_schema, check_order=True)
-        transformed_data = self.feature_engineer.transform(data, preserve_rows=True)
-        return self._predict_transformed(
-            transformed_data, use_tuned_thresholds=use_tuned_thresholds
-        )
+        return self.feature_engineer.transform(data, preserve_rows=True)
 
     def _predict_transformed(
         self, transformed_data: Any, *, use_tuned_thresholds: bool = False
@@ -817,7 +818,6 @@ class SkyulfPipeline:
                 self._inference_schemas[1], transformed_data, check_order=True, where="model input"
             )
 
-        # 2. Modeling
         if not use_tuned_thresholds:
             predictions = self.model_estimator.applier.predict(
                 cast(Any, transformed_data), self.model_estimator.model

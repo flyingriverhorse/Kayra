@@ -404,22 +404,23 @@ def predict_pipeline(
         return _predict_with_exclusions(frame, native, artifact)
     if not len(native):
         return _empty_prediction(frame, artifact.manifest)
+    transformed = artifact.pipeline._transform_for_prediction(native)
     prediction = np.asarray(
-        artifact.pipeline.predict(
-            native, use_tuned_thresholds=artifact.manifest.use_tuned_thresholds
+        artifact.pipeline._predict_transformed(
+            transformed, use_tuned_thresholds=artifact.manifest.use_tuned_thresholds
         )
     )
     if prediction.shape != (len(frame),):
         raise ValueError("Local pipeline prediction shape disagrees with input rows.")
     index = frame.index if isinstance(frame, pd.DataFrame) else pd.RangeIndex(len(frame))
     result = pd.DataFrame({"prediction": pd.Series(prediction, index=index)})
-    _add_probabilities(result, native, artifact)
+    _add_probabilities(result, transformed, artifact)
     return result
 
 
 def _add_probabilities(
     result: pd.DataFrame,
-    native: pd.DataFrame | pl.DataFrame,
+    transformed: Any,
     artifact: FittedPipelineArtifact,
 ) -> None:
     """Append recorded classifier probabilities while preserving the ordinary prediction path."""
@@ -427,7 +428,6 @@ def _add_probabilities(
         artifact.manifest.task == "classification"
         and artifact.manifest.classification_probabilities
     ):
-        transformed = artifact.pipeline.feature_engineer.transform(native, preserve_rows=True)
         probabilities = np.asarray(artifact.pipeline._predict_proba_transformed(transformed))
         if probabilities.shape != (len(result), len(artifact.manifest.classes)):
             raise ValueError("Local pipeline probability shape disagrees with recorded classes.")
