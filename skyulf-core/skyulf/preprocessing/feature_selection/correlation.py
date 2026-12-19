@@ -9,7 +9,11 @@ import polars as pl
 
 from ...core.capabilities import ExecutionCapability
 from ...core.meta.decorators import node_meta
-from ...engines.polars_engine import POLARS_NUMERIC_BOOL_DTYPES, SkyulfPolarsWrapper
+from ...engines.polars_engine import (
+    POLARS_NUMERIC_BOOL_DTYPES,
+    SkyulfPolarsWrapper,
+    as_polars_frame,
+)
 from ...registry import NodeRegistry
 from ...utils import detect_numeric_columns, resolve_columns
 from .._artifacts import CorrelationThresholdArtifact
@@ -41,15 +45,6 @@ def _corr_drop_pandas(X: Any, y: Any, params: dict[str, Any]) -> tuple[Any, Any]
     if to_drop:
         X = X.drop(columns=to_drop)
     return X, y
-
-
-def _as_polars_frame(X: Any) -> pl.DataFrame | None:
-    """Return raw Polars data for native correlation fitting when available."""
-    if isinstance(X, pl.DataFrame):
-        return X
-    if isinstance(X, SkyulfPolarsWrapper):
-        return X.to_native()
-    return None
 
 
 def _polars_corr_accepts_method() -> bool:
@@ -210,7 +205,7 @@ class CorrelationThresholdCalculator(BaseCalculator):
         # Prefer "correlation_method" — falling back to "method" can collide with the
         # facade's own "method" key (e.g. "correlation_threshold").
         method = config.get("correlation_method", "pearson")
-        frame = _as_polars_frame(X)
+        frame = as_polars_frame(X)
 
         if frame is not None:
             columns = resolve_columns(SkyulfPolarsWrapper(frame), config, detect_numeric_columns)

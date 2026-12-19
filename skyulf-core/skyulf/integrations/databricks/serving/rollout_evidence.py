@@ -1,10 +1,9 @@
 """Trusted rollout evidence from saved comparison and existing serving metrics services."""
 
-import math
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, TypeGuard
+from typing import Any
 
 from ...mlflow.lifecycle.validation import (
     comparison_digest,
@@ -27,7 +26,7 @@ from ..observability.monitoring.serving.serving_sources import (
 )
 from ..observability.monitoring.spark.spark_monitoring_metrics import build_spark_performance_report
 from ..observability.monitoring.spark.spark_monitoring_sources import read_spark_labels
-from ..shared.json_contracts import finite_json_digest
+from ..shared.json_contracts import finite_json_digest, is_finite_json_number
 from ..training.shared.training_evidence import load_candidate_evidence
 from .endpoints import api_transport, validate_json_rows, validate_named_rows, validate_schema_rows
 from .rollout_endpoints import RolloutEndpointPlan, build_rollout_endpoint, rollout_endpoint_ready
@@ -52,9 +51,9 @@ class RolloutHealthPolicy:
                 raise ValueError(f"{name} must be an integer of at least {minimum}.")
         for name in ("maximum_error_rate", "minimum_label_coverage"):
             value = getattr(self, name)
-            if not _finite(value) or not 0 <= value <= 1:
+            if not is_finite_json_number(value) or not 0 <= value <= 1:
                 raise ValueError(f"{name} must be a finite fraction between zero and one.")
-        if not _finite(self.maximum_latency_ms) or self.maximum_latency_ms <= 0:
+        if not is_finite_json_number(self.maximum_latency_ms) or self.maximum_latency_ms <= 0:
             raise ValueError("maximum_latency_ms must be a positive finite number.")
 
 
@@ -73,16 +72,6 @@ class RolloutEvidenceResult:
     def details_digest(self) -> str:
         """Bind the finite audit record to the exact stage verdict it produced."""
         return finite_json_digest({"evidence": asdict(self.evidence), "details": self.details})
-
-
-def _finite(value: Any) -> TypeGuard[int | float]:
-    """Accept finite ordinary JSON numbers while rejecting booleans and overflow."""
-    if type(value) not in {int, float}:
-        return False
-    try:
-        return math.isfinite(value)
-    except OverflowError:
-        return False
 
 
 def _validate_stage(plan: RolloutEndpointPlan, state: RolloutState, now: datetime) -> datetime:
@@ -126,7 +115,7 @@ def _result(
 
 def _gates_verdict(gates: list[dict]) -> tuple[str, str]:
     """Distinguish unavailable quality from measured threshold regression."""
-    if not gates or any(not _finite(gate["value"]) for gate in gates):
+    if not gates or any(not is_finite_json_number(gate["value"]) for gate in gates):
         return "HOLD", "Quality metrics or configured gates are unavailable."
     if not all(gate["passed"] for gate in gates):
         return "FAIL", "Measured quality breaches configured absolute gates."
@@ -359,7 +348,7 @@ def _latency_verdict(summary: dict, policy: RolloutHealthPolicy) -> tuple[str, s
     latency = summary.get("latency_p99_ms")
     if latency is None:
         latency = summary.get("latency_max_ms")
-    if not _finite(latency) or latency < 0:
+    if not is_finite_json_number(latency) or latency < 0:
         return "HOLD", "Serving latency is unavailable."
     if latency > policy.maximum_latency_ms:
         return "FAIL", "Serving latency exceeds the configured maximum."
@@ -401,7 +390,7 @@ def _label_verdict(report: dict, health: RolloutHealthPolicy) -> tuple[str, str]
     rows, coverage = report.get("labeled_rows"), report.get("label_coverage")
     if type(rows) is not int or rows < health.minimum_labeled_rows:
         return "HOLD", "Insufficient mature labeled rows for this stage."
-    if not _finite(coverage) or not health.minimum_label_coverage <= coverage <= 1:
+    if not is_finite_json_number(coverage) or not health.minimum_label_coverage <= coverage <= 1:
         return "HOLD", "Insufficient mature label coverage for this stage."
     return "PASS", "Mature label evidence is sufficient."
 

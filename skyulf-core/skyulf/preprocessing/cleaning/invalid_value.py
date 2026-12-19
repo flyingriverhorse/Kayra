@@ -11,7 +11,7 @@ import polars as pl
 from ...core.capabilities import ExecutionCapability
 from ...core.meta.decorators import node_meta
 from ...registry import NodeRegistry
-from ...utils import resolve_columns, user_picked_no_columns
+from ...utils import is_missing_numeric_scalar, resolve_columns, user_picked_no_columns
 from .._artifacts import InvalidValueReplacementArtifact
 from .._fitted_validation import _columns, local_boolean, local_scalar, local_state_fields
 from .._helpers import auto_detect_numeric_columns as _auto_detect_numeric_columns
@@ -97,16 +97,6 @@ def _resolve_invalid_replacement(params: dict[str, Any]) -> Any:
     return value if value is not None else replacement
 
 
-def _is_null_replacement(value: Any) -> bool:
-    """Recognize numeric missing sentinels without coercing other replacement types."""
-    return (
-        value is None
-        or value is pd.NA
-        or isinstance(value, (float, np.floating))
-        and bool(np.isnan(value))
-    )
-
-
 def _integer_comparison_bound(value: Any) -> Any:
     """Compare integral floating bounds as integers without limiting their range."""
     if isinstance(value, (float, np.floating)) and np.isfinite(value) and value == int(value):
@@ -116,7 +106,7 @@ def _integer_comparison_bound(value: Any) -> Any:
 
 def _integer_rule_replacement(value: Any, dtype: Any) -> Any:
     """Validate numeric integer rules while retaining native boolean and string replacements."""
-    if _is_null_replacement(value):
+    if is_missing_numeric_scalar(value):
         return None
     if pd.api.types.is_number(value) and not pd.api.types.is_bool(value):
         return integer_replacement_value(value, dtype, "InvalidValueReplacement")
@@ -318,7 +308,7 @@ class InvalidValueReplacementApplier(BaseApplier):
             max_value = _integer_comparison_bound(max_value)
         mask = _invalid_rule_pandas_mask(df_out[col], rule, min_value, max_value)
         if mask is not None:
-            if pd.api.types.is_integer_dtype(df_out[col]) and _is_null_replacement(
+            if pd.api.types.is_integer_dtype(df_out[col]) and is_missing_numeric_scalar(
                 final_replacement
             ):
                 df_out[col] = df_out[col].convert_dtypes()

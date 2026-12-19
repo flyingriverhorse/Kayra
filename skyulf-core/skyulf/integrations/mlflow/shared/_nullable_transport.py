@@ -8,6 +8,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ....utils import is_missing_numeric_scalar
+
 TRANSPORT_KEY = "skyulf_input_transport"
 _DTYPES = {"Int32", "Int64", "boolean", "Boolean"}
 _INTEGER = re.compile(r"(?:0|-[1-9][0-9]*|[1-9][0-9]*)\Z")
@@ -64,15 +66,6 @@ def _copy_frame(frame: pd.DataFrame, spec: dict[str, Any] | None) -> pd.DataFram
     return frame.copy()
 
 
-def _is_missing(value: Any) -> bool:
-    """Recognize scalar nulls without evaluating array truthiness or coercing values."""
-    return (
-        value is None
-        or value is pd.NA
-        or (isinstance(value, (float, np.floating)) and bool(np.isnan(value)))
-    )
-
-
 def _bounded_integer(value: int, dtype: str, name: str) -> int:
     """Check exact signed bounds before creating a nullable integer array."""
     bits = 32 if dtype == "Int32" else 64
@@ -83,7 +76,7 @@ def _bounded_integer(value: int, dtype: str, name: str) -> int:
 
 def _encode_value(value: Any, dtype: str, name: str) -> str | None:
     """Encode native scalars without numeric casts that could lose integer bits."""
-    if _is_missing(value):
+    if is_missing_numeric_scalar(value):
         return None
     if dtype in {"boolean", "Boolean"}:
         if not isinstance(value, (bool, np.bool_)):
@@ -96,7 +89,7 @@ def _encode_value(value: Any, dtype: str, name: str) -> str | None:
 
 def _decode_value(value: Any, dtype: str, name: str) -> int | bool | None:
     """Parse only canonical wire strings, with exact ranges and null preservation."""
-    if _is_missing(value):
+    if is_missing_numeric_scalar(value):
         return None
     if not isinstance(value, str):
         raise TypeError(f"Column {name!r} requires canonical string transport or nulls.")

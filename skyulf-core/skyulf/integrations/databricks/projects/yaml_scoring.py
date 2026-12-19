@@ -2,13 +2,13 @@
 
 import ast
 import inspect
-import math
 from pathlib import Path
 from typing import Any, cast
 
 from ....inference._model_set_operations import operation_inputs, operation_weights
 from ....inference.project_scoring import is_scoring_identifier, validate_scoring_columns
 from ....inference.scoring_rules import YAML_SCORING_CALLBACKS
+from ..shared.json_contracts import is_finite_json_number
 from ._project_files import contained_project_file, read_source
 from .yaml_config import read_yaml_mapping
 from .yaml_recipes import binds_name, known_fields, validate_custom_source
@@ -35,21 +35,13 @@ def _required_values(params: dict[str, Any]) -> None:
         raise ValueError("required_values columns must be unique.")
 
 
-def _finite(value: Any) -> bool:
-    """Accept finite native numeric scalars without booleans or coercible strings."""
-    try:
-        return type(value) in (int, float) and math.isfinite(value)
-    except OverflowError:
-        return False
-
-
 def _value_range(params: dict[str, Any]) -> None:
     """Require at least one finite, inclusive and ordered numeric bound."""
     known_fields(params, {"column", "minimum", "maximum"}, "value_range params")
     _text(params.get("column"), "value_range column")
     lower, upper = params.get("minimum"), params.get("maximum")
     bounds = [value for value in (lower, upper) if value is not None]
-    if not bounds or not all(_finite(value) for value in bounds):
+    if not bounds or not all(is_finite_json_number(value) for value in bounds):
         raise ValueError("value_range requires finite limits and at least one bound.")
     if lower is not None and upper is not None and lower > upper:
         raise ValueError("value_range requires ordered limits.")
@@ -60,7 +52,9 @@ def _prediction_band(params: dict[str, Any], columns: list[dict[str, str]]) -> N
     known_fields(params, {"column", "thresholds", "labels", "output"}, "prediction_band params")
     _text(params.get("column", "prediction"), "prediction_band column")
     thresholds = params.get("thresholds")
-    if type(thresholds) is not list or not all(_finite(value) for value in thresholds):
+    if type(thresholds) is not list or not all(
+        is_finite_json_number(value) for value in thresholds
+    ):
         raise ValueError("prediction_band thresholds must be a finite numeric list.")
     thresholds = cast(list[float], thresholds)
     if any(left >= right for left, right in zip(thresholds, thresholds[1:], strict=False)):

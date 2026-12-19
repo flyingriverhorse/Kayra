@@ -44,13 +44,6 @@ logger = logging.getLogger(__name__)
 # ── Apply ─────────────────────────────────────────────────────────────────────
 
 
-def _tfidf_apply_pandas(
-    X: pd.DataFrame, y: Any, params: dict[str, Any]
-) -> tuple[pd.DataFrame, Any]:
-    """Transform text columns using the fitted ``TfidfVectorizer``."""
-    return _sklearn_vectorizer_apply_pandas(X, y, params)
-
-
 def _validate_saved_idf(raw: dict, vectorizer: TfidfVectorizer) -> None:
     """Inspect the stored dense IDF vector and its native learned transformer."""
     transformer = getattr(vectorizer, "_tfidf", None)
@@ -122,7 +115,7 @@ class TfidfVectorizerApplier(BaseApplier):
                 X, params, apply_per_column_pandas, apply_per_column_polars
             )
         return apply_text_dual_engine(
-            X, params, _tfidf_apply_pandas, _sklearn_vectorizer_apply_polars
+            X, params, _sklearn_vectorizer_apply_pandas, _sklearn_vectorizer_apply_polars
         )
 
 

@@ -35,6 +35,15 @@ POLARS_NUMERIC_BOOL_DTYPES: frozenset = frozenset(
 POLARS_NUMERIC_DTYPES: frozenset = POLARS_NUMERIC_BOOL_DTYPES - frozenset((pl.Boolean,))
 
 
+def as_polars_frame(X: Any) -> pl.DataFrame | None:
+    """Return raw Polars data from a frame or wrapper without converting other engines."""
+    if isinstance(X, pl.DataFrame):
+        return X
+    if isinstance(X, SkyulfPolarsWrapper):
+        return X.to_native()
+    return None
+
+
 def _unifies_as_int128(dtypes: list[Any]) -> bool:
     """Recognize the UInt64-with-signed mix that Polars 2 widens to Int128, not Float64."""
     return (

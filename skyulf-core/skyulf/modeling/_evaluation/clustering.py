@@ -7,7 +7,7 @@ import pandas as pd
 import polars as pl
 
 from ...engines import SkyulfDataFrame
-from ...engines.polars_engine import POLARS_NUMERIC_BOOL_DTYPES, SkyulfPolarsWrapper
+from ...engines.polars_engine import POLARS_NUMERIC_BOOL_DTYPES, as_polars_frame
 from ...engines.sklearn_bridge import SklearnBridge
 from .common import sanitize_metrics
 from .metrics import calculate_clustering_metrics
@@ -22,15 +22,6 @@ def _feature_frame(X: pd.DataFrame | SkyulfDataFrame | Any) -> pd.DataFrame:
         return X.to_pandas()
     X_np, _ = SklearnBridge.to_sklearn((X, None))
     return pd.DataFrame(X_np, columns=pd.Index([f"feature_{i}" for i in range(X_np.shape[1])]))
-
-
-def _as_polars_frame(X: Any) -> pl.DataFrame | None:
-    """Return raw Polars data for native clustering evaluation when available."""
-    if isinstance(X, pl.DataFrame):
-        return X
-    if isinstance(X, SkyulfPolarsWrapper):
-        return X.to_native()
-    return None
 
 
 def _auto_profile_label(
@@ -280,7 +271,7 @@ def evaluate_clustering_model(
     """
     labels_np = np.asarray(labels)
 
-    pl_frame = _as_polars_frame(X)
+    pl_frame = as_polars_frame(X)
     if pl_frame is not None:
         metrics, centroids, reference_crosstab = _evaluate_polars_clusters(
             pl_frame, labels_np, reference_column

@@ -23,6 +23,15 @@ from .engines.spark_engine import is_spark_input
 logger = logging.getLogger(__name__)
 
 
+def is_missing_numeric_scalar(value: Any) -> bool:
+    """Recognize scalar nulls without evaluating array truthiness or coercing values."""
+    return (
+        value is None
+        or value is pd.NA
+        or (isinstance(value, (float, np.floating)) and bool(np.isnan(value)))
+    )
+
+
 def contains_spark_input(data: Any) -> bool:
     """Find distributed inputs even inside unsupported tuples or split containers."""
     if isinstance(data, tuple):

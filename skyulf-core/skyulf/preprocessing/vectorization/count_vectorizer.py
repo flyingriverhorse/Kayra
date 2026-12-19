@@ -50,13 +50,6 @@ _LARGE_VOCAB_THRESHOLD = 10_000
 # ── Apply ─────────────────────────────────────────────────────────────────────
 
 
-def _count_apply_pandas(
-    X: pd.DataFrame, y: Any, params: dict[str, Any]
-) -> tuple[pd.DataFrame, Any]:
-    """Transform text columns using the fitted ``CountVectorizer``."""
-    return _sklearn_vectorizer_apply_pandas(X, y, params)
-
-
 class CountVectorizerApplier(BaseApplier):
     """Attach one token-count column per vocabulary term to the frame.
 
@@ -110,7 +103,7 @@ class CountVectorizerApplier(BaseApplier):
                 X, params, apply_per_column_pandas, apply_per_column_polars
             )
         return apply_text_dual_engine(
-            X, params, _count_apply_pandas, _sklearn_vectorizer_apply_polars
+            X, params, _sklearn_vectorizer_apply_pandas, _sklearn_vectorizer_apply_polars
         )
 
 

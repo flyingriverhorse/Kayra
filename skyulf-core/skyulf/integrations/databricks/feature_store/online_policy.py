@@ -1,6 +1,5 @@
 """Immutable latest-feature freshness policy evaluated before fitted preprocessing."""
 
-import math
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -8,6 +7,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ..shared.json_contracts import is_finite_json_number
 from .config import FeatureTrainingSpec, validate_feature_columns
 
 ONLINE_FEATURES_KEY = "online_features"
@@ -86,7 +86,7 @@ def _validate_rule(rule: Any) -> None:
     if not isinstance(rule, tuple) or len(rule) != 2:
         raise ValueError("Each freshness rule must be a column and maximum age pair.")
     age = rule[1]
-    if not _finite_number(age) or age <= 0:
+    if not is_finite_json_number(age) or age <= 0:
         raise ValueError("Freshness maximum age must be a positive finite number of seconds.")
 
 
@@ -104,7 +104,7 @@ def validate_online_features(
         raise ValueError("Online required feature columns are missing or duplicated.")
     _require_lookup_values(frame, policy.required_features)
     instant = time.time() if now is None else now
-    if not _finite_number(instant):
+    if not is_finite_json_number(instant):
         raise ValueError("Online validation clock must be finite UTC epoch seconds.")
     for name, maximum_age in policy.freshness:
         _validate_timestamp(frame[name], name, maximum_age, instant)
@@ -168,13 +168,3 @@ def _validate_serialized_lists(value: dict[str, Any]) -> None:
         raise ValueError("Online feature policy columns and freshness must be lists.")
     if any(not isinstance(rule, list) for rule in value["freshness"]):
         raise ValueError("Online freshness rules must be lists.")
-
-
-def _finite_number(value: Any) -> bool:
-    """Reject booleans and integers outside finite machine-second representation."""
-    if type(value) not in {int, float}:
-        return False
-    try:
-        return math.isfinite(value)
-    except OverflowError:
-        return False
