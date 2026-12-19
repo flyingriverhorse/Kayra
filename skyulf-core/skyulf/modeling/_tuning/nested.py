@@ -101,11 +101,10 @@ def _nested_partitions(
     outer = policy_splitter(config, problem_type, y, metadata)
     inner = []
     for train, _test in outer.split(X, y):
-        _require_fold_labels(_slice_fold_rows(y, train), inner_config, problem_type)
+        fold_y = _slice_fold_rows(y, train)
+        _require_fold_labels(fold_y, inner_config, problem_type)
         inner_metadata = {key: values[train] for key, values in metadata.items()}
-        inner.append(
-            policy_splitter(inner_config, problem_type, _slice_fold_rows(y, train), inner_metadata)
-        )
+        inner.append(policy_splitter(inner_config, problem_type, fold_y, inner_metadata))
     return outer, inner
 
 

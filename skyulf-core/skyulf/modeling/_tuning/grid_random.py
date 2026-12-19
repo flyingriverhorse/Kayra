@@ -15,14 +15,14 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 from sklearn.model_selection import ParameterGrid, ParameterSampler
 
-from ...data.coverage import transform_evaluation
 from ...engines.sklearn_bridge import SklearnBridge
 from .._class_weights import sample_weight_for_fit, split_class_weight_params
-from .._cv_weights import fit_preprocessor, prepare_weights, take_weights
+from .._cv_weights import prepare_weights, take_weights
 from .._evaluation.common import sanitize_metrics
 from .._evaluation.metrics import calculate_classification_metrics, calculate_regression_metrics
 from .._sample_weights import SampleWeightError
 from ..base import BaseModelCalculator
+from ..cross_validation import _apply_fold_preprocessing
 from .fold_pipeline import FoldAwareModelStep
 from .metrics import resolve_scorer
 from .params import clean_search_space, instantiate_model, seed_params
@@ -217,18 +217,16 @@ def fit_and_score_candidate_fold(
         take_weights(sample_weight, train_idx), len(train_idx), preprocessing
     )
 
-    # Instantiate and Fit
-    # Note: We must handle potential errors (e.g. incompatible params)
     try:
-        # F-15: refit preprocessing inside the fold so its statistics
-        # never see this fold's held-out rows (inside the try so a
-        # preprocessing failure is contained like a model-fit failure).
-        if preprocessing is not None:
-            X_train_fold, y_train_fold, fold_weight = fit_preprocessor(
-                preprocessing, X_train_fold, y_train_fold, fold_weight
-            )
-        X_val_fold, y_val_fold, _coverage = transform_evaluation(
-            preprocessing, X_val_fold, y_val_fold, coverage_out=evaluation_coverage
+        # Contain preprocessing failures within the fold just like model-fit failures.
+        X_train_fold, y_train_fold, X_val_fold, y_val_fold, fold_weight = _apply_fold_preprocessing(
+            preprocessing,
+            X_train_fold,
+            y_train_fold,
+            X_val_fold,
+            y_val_fold,
+            fold_weight,
+            evaluation_coverage=evaluation_coverage,
         )
 
         X_train_fold, y_train_fold = SklearnBridge.to_sklearn(
