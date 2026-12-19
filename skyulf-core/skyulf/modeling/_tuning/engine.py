@@ -42,6 +42,7 @@ from ..pruning import resolve_pruning_plan, unsupported_pruning_reason
 from ..sklearn_wrapper import _convergence_warnings
 from . import splitters
 from .cv_policy import (
+    FrozenSplit,
     policy_splitter,
     prediction_features,
     prepare_policy_data,
@@ -66,32 +67,13 @@ from .schemas import TuningConfig, TuningResult
 from .strategies import halving as _halving
 from .strategies import optuna as _optuna_strategy
 from .strategies import runner as _runner
-from .strategies.optuna import _ensure_optuna_loaded, _optuna_state, _OptunaLoadState
 
 if TYPE_CHECKING:
     from ..fold_preprocessing import FoldPreprocessor
 
 logger = logging.getLogger(__name__)
 
-# The optuna lazy-loader state lives in ``strategies/optuna.py``; the names
-# below are re-exported so existing ``engine._optuna_state`` /
-# ``engine._ensure_optuna_loaded`` access keeps working (F-14 compat).
-__all__ = [
-    "TuningApplier",
-    "TuningCalculator",
-    "_OptunaLoadState",
-    "_ensure_optuna_loaded",
-    "_optuna_state",
-]
-
-
-def __getattr__(name: str) -> Any:
-    """Read-only views of the optuna load state under its legacy names (F-14).
-
-    Reads the live module global so tests that replace this module's
-    ``_optuna_state`` binding see their replacement through the views.
-    """
-    return _optuna_state.legacy_attribute(__name__, name)
+__all__ = ["TuningApplier", "TuningCalculator"]
 
 
 def _is_raw_validation_array(
@@ -738,19 +720,22 @@ class TuningCalculator(BaseModelCalculator):
         preprocessing_frames: tuple[Any, Any] | None,
         validation_data: tuple[Any, Any] | None,
         validation_frames: tuple[Any, Any] | None,
+        cv_override: Any,
+        split_metadata: dict[str, np.ndarray] | None,
     ) -> tuple[Any, Any, Any]:
         """Build holdout frame splits when available, otherwise the configured CV splitter."""
+        if validation_data is None and type(cv_override) is FrozenSplit:
+            return cv_override, X, y
         # Holdout tuning with per-fold preprocessing refit: the train and
         # validation frames are concatenated (train rows masked -1 in a
         # PredefinedSplit) so every strategy refits the chain on train rows
         # only and scores candidates against the untouched validation split.
-        holdout_refit = (
+        if (
             preprocessing is not None
             and validation_data is not None
             and preprocessing_frames is not None
             and validation_frames is not None
-        )
-        if holdout_refit and preprocessing_frames is not None and validation_frames is not None:
+        ):
             cv, X_for_search, y_for_search = splitters.build_predefined_split_cv_frames(
                 preprocessing_frames, validation_frames
             )
@@ -758,6 +743,10 @@ class TuningCalculator(BaseModelCalculator):
             cv, X_for_search, y_for_search = splitters.build_cv_splitter(
                 X, y, config, validation_data, self.model_calculator.problem_type
             )
+        if cv_override is not None:
+            cv = cv_override
+        elif split_metadata is not None:
+            cv = policy_splitter(config, self.problem_type, y, split_metadata)
         return cv, X_for_search, y_for_search
 
     def _run_searcher_and_collect_results(
@@ -902,9 +891,16 @@ class TuningCalculator(BaseModelCalculator):
         # If validation data is provided, use PredefinedSplit to train on X and validate on validation_data
         # Otherwise use CV
         cv, X_for_search, y_for_search = self._prepare_search_splitter(
-            X, y, config, preprocessing, preprocessing_frames, validation_data, validation_frames
+            X,
+            y,
+            config,
+            preprocessing,
+            preprocessing_frames,
+            validation_data,
+            validation_frames,
+            cv_override,
+            split_metadata,
         )
-        cv = _effective_search_cv(cv, cv_override, config, self.problem_type, y, split_metadata)
 
         sample_weight = search_weights(sample_weight, len(X_for_search))
         preflight_weights(sample_weight, cv, X_for_search, y_for_search)
@@ -1099,17 +1095,6 @@ def _policy_search_data(
             sample_weight = sample_weight[positions]
         frames = (X, y) if preprocessing is not None else None
     return X, y, frames, metadata, sample_weight
-
-
-def _effective_search_cv(
-    default: Any, override: Any, config: TuningConfig, problem_type: str, y: Any, metadata: Any
-) -> Any:
-    """Use verified nested folds or metadata-aware ordinary folds across every strategy."""
-    if override is not None:
-        return override
-    if metadata is not None:
-        return policy_splitter(config, problem_type, y, metadata)
-    return default
 
 
 def _record_feature_exclusions(result: TuningResult, original: tuple[str, ...], X: Any) -> None:

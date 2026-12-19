@@ -1,6 +1,6 @@
 """Failure/edge-branch coverage for the tuning engine (Codecov patch follow-up).
 
-Covers the optuna lazy-loader fallback chain and legacy module views,
+Covers the optuna lazy-loader fallback chain and state ownership,
 param helpers (``strip_model_prefix``/``collect_trials``/nested
 ``set_params`` routing), the validation guard, threshold-tuning gates and
 fallbacks, and ConvergenceWarning aggregation during ``fit()``.
@@ -28,28 +28,31 @@ from skyulf.modeling._tuning.strategies import optuna as optuna_mod
 from skyulf.modeling._tuning.strategies.runner import collect_trials, strip_model_prefix
 
 
-class TestModuleGetattrLegacyViews:
-    def test_legacy_names_reflect_optuna_state(self, monkeypatch):
-        fresh = engine_mod._OptunaLoadState()
-        fresh.attempted = True
-        fresh.has_optuna = True
-        fresh.optuna_module = "optuna-sentinel"
-        fresh.search_cv = "search-cv-sentinel"
-        monkeypatch.setattr(engine_mod, "_optuna_state", fresh)
-
-        assert engine_mod.HAS_OPTUNA is True
-        assert engine_mod.OptunaSearchCV == "search-cv-sentinel"
-        assert engine_mod.optuna == "optuna-sentinel"
-        assert engine_mod._optuna_load_attempted is True
-
-    def test_unknown_name_raises_attribute_error(self):
-        with pytest.raises(AttributeError):
-            engine_mod.NO_SUCH_ATTRIBUTE  # noqa: B018 - bare access exercises module __getattr__
-
-
 class TestEnsureOptunaLoadedFallbacks:
+    def test_strategy_owns_optuna_state(self, monkeypatch):
+        """Only the strategy owns lazy dependency state and memoizes the resolved class."""
+        state = optuna_mod._OptunaLoadState()
+        package = types.ModuleType("optuna")
+        integration = types.ModuleType("optuna.integration")
+        search_cv = object()
+        integration.__dict__["OptunaSearchCV"] = search_cv
+        monkeypatch.setattr(optuna_mod, "_optuna_state", state)
+        monkeypatch.setitem(sys.modules, "optuna", package)
+        monkeypatch.setitem(sys.modules, "optuna.integration", integration)
+
+        assert optuna_mod._ensure_optuna_loaded() is True
+        assert state.has_optuna is True
+        assert state.search_cv is search_cv
+        assert state.optuna_module is package
+        assert state.attempted is True
+        assert engine_mod.__all__ == ["TuningApplier", "TuningCalculator"]
+        for module in (engine_mod, optuna_mod):
+            for name in ("HAS_OPTUNA", "OptunaSearchCV", "optuna", "_optuna_load_attempted"):
+                with pytest.raises(AttributeError):
+                    getattr(module, name)
+
     def test_missing_optuna_package_marks_unavailable(self, monkeypatch):
-        monkeypatch.setattr(optuna_mod, "_optuna_state", engine_mod._OptunaLoadState())
+        monkeypatch.setattr(optuna_mod, "_optuna_state", optuna_mod._OptunaLoadState())
         # `import optuna` treats a None sys.modules entry as a failed import.
         monkeypatch.setitem(sys.modules, "optuna", None)
 
@@ -58,7 +61,7 @@ class TestEnsureOptunaLoadedFallbacks:
         assert optuna_mod._optuna_state.has_optuna is False
 
     def test_integration_fallback_chain_warns_when_no_searchcv(self, monkeypatch, caplog):
-        monkeypatch.setattr(optuna_mod, "_optuna_state", engine_mod._OptunaLoadState())
+        monkeypatch.setattr(optuna_mod, "_optuna_state", optuna_mod._OptunaLoadState())
         # Bar the first two integration import paths; the third
         # (optuna_integration) must also fail to reach the warning branch.
         monkeypatch.setitem(

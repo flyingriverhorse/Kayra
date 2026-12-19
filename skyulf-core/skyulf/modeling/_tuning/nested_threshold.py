@@ -8,9 +8,9 @@ from ...data.coverage import record_coverage
 from .._class_weights import split_class_weight_params
 from .._cv_weights import preflight_weights, take_weights, weight_kwargs
 from .._evaluation.thresholds import apply_thresholds, optimize_thresholds
+from .cv_policy import take_rows
 from .fold_pipeline import FoldAwareModelStep
 from .fold_scoring import prepare_fold_evaluation
-from .grid_random import _slice_fold_rows
 from .metrics import resolve_metric, resolve_scorer
 from .params import instantiate_model, seed_params
 from .refit import resolve_threshold_metric
@@ -112,15 +112,15 @@ def select_nested_threshold(
         _validate_partition(train, test, covered)
         step = _fit_step(
             tuner,
-            _slice_fold_rows(X, train),
-            _slice_fold_rows(y, train),
+            take_rows(X, train),
+            take_rows(y, train),
             config,
             best_params,
             preprocessing,
             **weight_kwargs(take_weights(sample_weight, train)),
         )
         view, X_test, y_test, coverage = prepare_fold_evaluation(
-            step, _slice_fold_rows(X, test), _slice_fold_rows(y, test)
+            step, take_rows(X, test), take_rows(y, test)
         )
         probability_blocks.append(_probabilities(view, X_test, classes))
         target_blocks.append(np.asarray(y_test))

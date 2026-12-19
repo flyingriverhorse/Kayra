@@ -25,6 +25,49 @@ def regression_rows() -> tuple[pd.DataFrame, pd.Series]:
     return X, y
 
 
+@pytest.mark.parametrize("strategy", ["grid", "random"])
+def test_nested_replays_without_discarded_splitters_or_full_frames(monkeypatch, strategy):
+    """Verified folds already carry every index needed by both candidate searches."""
+    from skyulf.modeling._tuning import splitters
+
+    X, y = regression_rows()
+    builds = []
+    conversions = []
+    build = splitters.build_cv_splitter
+    convert = pd.DataFrame.to_numpy
+
+    def record_build(*args, **kwargs):
+        """Count ordinary splitters that would be replaced by verified folds."""
+        builds.append(1)
+        return build(*args, **kwargs)
+
+    def record_conversion(frame, *args, **kwargs):
+        """Track feature materialization of the whole frame separately from fit slices."""
+        if frame is X:
+            conversions.append(1)
+        return convert(frame, *args, **kwargs)
+
+    monkeypatch.setattr(splitters, "build_cv_splitter", record_build)
+    monkeypatch.setattr(pd.DataFrame, "to_numpy", record_conversion)
+    config = TuningConfig(
+        strategy=strategy,
+        search_space={"alpha": [0.1, 1.0]},
+        n_trials=2,
+        metric="mse",
+        cv_type="nested_cv",
+        cv_folds=3,
+        cv_random_state=11,
+    )
+    progress = []
+    result = TuningCalculator(NodeRegistry.get_calculator("ridge_regression")()).tune(
+        X, y, config, progress_callback=lambda *args: progress.append(args)
+    )
+    assert result.nested_cv is not None
+    assert result.nested_cv["total_trials"] == 8
+    assert [entry[0] for entry in progress] == [1, 2]
+    assert (len(builds), len(conversions)) == (0, 0)
+
+
 @pytest.mark.parametrize("custom", [False, True])
 def test_outer_score_shares_decoding_only_for_named_scorers(custom: bool) -> None:
     """Outer metrics can reuse decoded targets unless a custom scorer may mutate them."""

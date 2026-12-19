@@ -38,18 +38,6 @@ class _OptunaLoadState:
         self.optuna_module: Any = None
         self.search_cv: Any = None
 
-    def legacy_attribute(self, module: str, name: str) -> Any:
-        """Expose the same read-only compatibility names in both tuning modules."""
-        if name == "HAS_OPTUNA":
-            return self.has_optuna
-        if name == "OptunaSearchCV":
-            return self.search_cv
-        if name == "optuna":
-            return self.optuna_module
-        if name == "_optuna_load_attempted":
-            return self.attempted
-        raise AttributeError(f"module {module!r} has no attribute {name!r}")
-
 
 _optuna_state = _OptunaLoadState()
 _optuna_load_lock = threading.Lock()
@@ -63,9 +51,7 @@ def _ensure_optuna_loaded() -> bool:
 
     Populates ``_optuna_state`` on success; the ``build_optuna_*`` helpers
     read from it, and are only ever called from ``build_optuna_searcher``
-    after this function has run. The legacy module-level names
-    (``HAS_OPTUNA``/``OptunaSearchCV``/``optuna``/``_optuna_load_attempted``)
-    remain readable via the module ``__getattr__`` below.
+    after this function has run.
     """
     with _optuna_load_lock:
         if _optuna_state.attempted:
@@ -106,11 +92,6 @@ def _ensure_optuna_loaded() -> bool:
                         "Optuna installed but OptunaSearchCV not found. Install 'optuna-integration'."
                     )
         return _optuna_state.has_optuna
-
-
-def __getattr__(name: str) -> Any:
-    """Read-only views of the optuna load state under its legacy names (F-14)."""
-    return _optuna_state.legacy_attribute(__name__, name)
 
 
 def _is_number(x: Any) -> bool:

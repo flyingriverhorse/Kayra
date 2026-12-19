@@ -4,7 +4,6 @@ import importlib.util
 import sys
 import typing
 import warnings
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -17,7 +16,6 @@ from sklearn.pipeline import Pipeline
 from tests.utils.test_case_loader import TestCaseLoader
 
 from skyulf.modeling._evaluation.thresholds import apply_thresholds
-from skyulf.modeling._tuning import engine as engine_mod
 from skyulf.modeling._tuning import splitters as splitters_mod
 from skyulf.modeling._tuning.engine import TuningApplier, TuningCalculator
 from skyulf.modeling._tuning.metrics import (
@@ -29,6 +27,7 @@ from skyulf.modeling._tuning.metrics import (
 from skyulf.modeling._tuning.params import clean_search_space, instantiate_model
 from skyulf.modeling._tuning.schemas import TuningConfig
 from skyulf.modeling._tuning.strategies import halving as halving_mod
+from skyulf.modeling._tuning.strategies import optuna as optuna_mod
 from skyulf.modeling._tuning.strategies import runner as runner_mod
 from skyulf.modeling.base import BaseModelCalculator
 from skyulf.modeling.classification import (
@@ -981,39 +980,20 @@ def test_optuna_failed_trials_surface_error_in_log_and_message():
 
 
 def _load_optuna_variant(extra_sys_modules: dict[str, Any], resolve_optuna: bool = True):
-    """Execute ``strategies/optuna.py``'s module source fresh, under a distinct
-    module object (not registered in ``sys.modules`` under the canonical name),
-    so the optuna-import fallback branches can be exercised without touching —
-    or corrupting coverage tracking of — the real cached
-    ``skyulf.modeling._tuning.strategies.optuna`` module used by the rest of
-    the suite.
-
-    When ``resolve_optuna`` is True (the default), ``_ensure_optuna_loaded()``
-    is called on the fresh variant *while the injected ``extra_sys_modules``
-    mocks are still active in ``sys.modules``* — before this function's
-    ``finally`` block restores the real ``sys.modules`` — so the lazy loader
-    resolves against the test's mocks rather than the real environment.
-    Callers exercising laziness itself (i.e. asserting resolution has NOT
-    happened yet) should pass ``resolve_optuna=False`` and call
-    ``variant._ensure_optuna_loaded()`` themselves, understanding that by
-    then ``sys.modules`` has already been restored to the real environment.
-    """
+    """Resolve an isolated strategy under temporary imports, leaving shared state intact."""
     saved: dict[str, Any] = {}
     sentinel = object()
     for name, mod in extra_sys_modules.items():
         saved[name] = sys.modules.get(name, sentinel)
         sys.modules[name] = mod
     try:
-        optuna_module_path = Path(engine_mod.__file__).parent / "strategies" / "optuna.py"
-        spec = importlib.util.spec_from_file_location(
-            "skyulf.modeling._tuning.strategies.optuna", optuna_module_path
-        )
+        spec = importlib.util.spec_from_file_location(optuna_mod.__name__, optuna_mod.__file__)
         assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         if resolve_optuna:
             module._ensure_optuna_loaded()
-        return module
+        return module._optuna_state
     finally:
         for name, old in saved.items():
             if old is sentinel:
@@ -1023,16 +1003,16 @@ def _load_optuna_variant(extra_sys_modules: dict[str, Any], resolve_optuna: bool
 
 
 def test_optuna_import_failure_disables_optuna():
-    """If 'optuna' itself cannot be imported, HAS_OPTUNA should end up False."""
-    variant = _load_optuna_variant({"optuna": None})
-    assert variant.HAS_OPTUNA is False
+    """If 'optuna' itself cannot be imported, the search must remain unavailable."""
+    state = _load_optuna_variant({"optuna": None})
+    assert state.has_optuna is False
 
 
 def test_optuna_integration_import_all_fallbacks_fail():
     """If optuna is present but none of the integration import paths work,
-    HAS_OPTUNA should be reset to False and a warning logged.
+    the strategy should be unavailable and a warning logged.
     """
-    variant = _load_optuna_variant(
+    state = _load_optuna_variant(
         {
             "optuna.integration": None,
             "optuna.integration.sklearn": None,
@@ -1040,7 +1020,7 @@ def test_optuna_integration_import_all_fallbacks_fail():
             "optuna_integration.sklearn": None,
         }
     )
-    assert variant.HAS_OPTUNA is False
+    assert state.has_optuna is False
 
 
 def test_optuna_integration_second_fallback_path_succeeds():
@@ -1053,11 +1033,11 @@ def test_optuna_integration_second_fallback_path_succeeds():
     fake_module = types.ModuleType("optuna.integration.sklearn")
     # __dict__ assignment: ty flags dynamic attribute sets on ModuleType.
     fake_module.__dict__["OptunaSearchCV"] = object()
-    variant = _load_optuna_variant(
+    state = _load_optuna_variant(
         {"optuna.integration": None, "optuna.integration.sklearn": fake_module}
     )
-    assert variant.HAS_OPTUNA is True
-    assert variant.OptunaSearchCV is fake_module.OptunaSearchCV
+    assert state.has_optuna is True
+    assert state.search_cv is fake_module.OptunaSearchCV
 
 
 def test_optuna_integration_third_fallback_path_succeeds():
@@ -1071,15 +1051,15 @@ def test_optuna_integration_third_fallback_path_succeeds():
     fake_module = types.ModuleType("optuna_integration.sklearn")
     # __dict__ assignment: ty flags dynamic attribute sets on ModuleType.
     fake_module.__dict__["OptunaSearchCV"] = object()
-    variant = _load_optuna_variant(
+    state = _load_optuna_variant(
         {
             "optuna.integration": None,
             "optuna.integration.sklearn": None,
             "optuna_integration.sklearn": fake_module,
         }
     )
-    assert variant.HAS_OPTUNA is True
-    assert variant.OptunaSearchCV is fake_module.OptunaSearchCV
+    assert state.has_optuna is True
+    assert state.search_cv is fake_module.OptunaSearchCV
 
 
 def test_importing_engine_does_not_eagerly_resolve_optuna():
@@ -1089,10 +1069,11 @@ def test_importing_engine_does_not_eagerly_resolve_optuna():
     (from `_build_optuna_searcher`, i.e. only when strategy='optuna' is
     actually requested) should trigger resolution.
     """
-    variant = _load_optuna_variant({"optuna": None}, resolve_optuna=False)
-    assert variant.HAS_OPTUNA is False
-    assert variant.OptunaSearchCV is None
-    assert variant._optuna_load_attempted is False
+    state = _load_optuna_variant({"optuna": None}, resolve_optuna=False)
+    assert state.has_optuna is False
+    assert state.search_cv is None
+    assert state.attempted is False
+    assert state.optuna_module is None
 
 
 # ---------------------------------------------------------------------------
@@ -1554,8 +1535,10 @@ def test_fit_optuna_strategy_pruners(pruner_name):
 
 
 def test_fit_optuna_without_optuna_installed_raises(monkeypatch):
-    """If HAS_OPTUNA is False, requesting the optuna strategy should raise ImportError."""
-    monkeypatch.setattr(engine_mod._optuna_state, "has_optuna", False)
+    """Requesting unavailable Optuna should fail even when this test runs in isolation."""
+    state = optuna_mod._OptunaLoadState()
+    state.attempted = True
+    monkeypatch.setattr(optuna_mod, "_optuna_state", state)
     X, y = _clf_xy()
     tuner = TuningCalculator(LogisticRegressionCalculator())
     cfg = TuningConfig(
