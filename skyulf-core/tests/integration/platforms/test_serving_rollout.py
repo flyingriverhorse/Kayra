@@ -199,6 +199,28 @@ def setup(api, plan):
     )
 
 
+def test_receipt_write_hashes_each_readback_once(setup, monkeypatch):
+    """Both remote reads must remain verified without hashing the same final read twice."""
+    from unittest.mock import Mock
+
+    from skyulf.integrations.databricks.serving import rollout_store
+
+    digest = Mock(wraps=rollout_store.finite_json_digest)
+    download = Mock(wraps=setup.tracking.download_artifacts)
+    monkeypatch.setattr(rollout_store, "finite_json_digest", digest)
+    monkeypatch.setattr(setup.tracking, "download_artifacts", download)
+    setup.store.write({}, expected_receipt_id=setup.result.receipt_id)
+    assert download.call_count == 3
+    assert digest.call_count == 4
+
+
+def test_receipt_write_rejects_stale_valid_pointer(setup, monkeypatch):
+    """A valid pointer to an older receipt cannot acknowledge the new write."""
+    monkeypatch.setattr(setup.tracking, "set_tag", lambda *args: None)
+    with pytest.raises(ValueError, match="failed pointer readback"):
+        setup.store.write({}, expected_receipt_id=setup.result.receipt_id)
+
+
 def evidence(state, now, verdict="PASS"):
     """Bind trusted-producer input to the entire observed current stage."""
     identity = asdict(state)

@@ -373,6 +373,39 @@ def _reconcile(
     )
 
 
+@contextmanager
+def _admitted_rollout(
+    client: Any, store: MLflowRolloutStore, admission: PublishAdmission
+) -> Iterator[tuple[dict[str, Any], RolloutEndpointPlan, RolloutState, DailyRolloutPolicy]]:
+    """Select the endpoint lock, then verify the current receipt while holding it."""
+    host = _host(client)
+    _, initial_state, _ = _validated(store.load(), host)
+    with _admission(admission, host, initial_state.endpoint_name):
+        record = store.load()
+        plan, state, policy = _validated(record, host)
+        if state.endpoint_name != initial_state.endpoint_name:
+            raise ValueError("Rollout endpoint changed after admission selection.")
+        yield record, plan, state, policy
+
+
+def _committed_ready(
+    client: Any, record: dict[str, Any], plan: RolloutEndpointPlan, state: RolloutState
+) -> bool:
+    """Check committed traffic against the live endpoint before reconciling or advancing."""
+    endpoint = _request(client, state.endpoint_name)
+    ready = _verify(
+        client,
+        endpoint,
+        record,
+        plan,
+        revision=record["config_version"],
+        percentage=state.challenger_percentage,
+    )
+    if endpoint.get("pending_config"):
+        raise ValueError("An unowned pending endpoint configuration blocks rollout.")
+    return ready
+
+
 def reconcile_rollout(
     client: Any,
     *,
@@ -381,26 +414,10 @@ def reconcile_rollout(
     clock: Callable[[], datetime] = _now,
 ) -> RolloutResult:
     """Resume definitely unsent writes and reconcile uncertain ones without resubmitting."""
-    host = _host(client)
-    _, initial_state, _ = _validated(store.load(), host)
-    with _admission(admission, host, initial_state.endpoint_name):
-        record = store.load()
-        plan, state, _ = _validated(record, host)
-        if state.endpoint_name != initial_state.endpoint_name:
-            raise ValueError("Rollout endpoint changed after admission selection.")
+    with _admitted_rollout(client, store, admission) as (record, plan, state, _):
         if record["status"] == "PREPARED":
             return _reconcile(client, store, record, plan, state, clock)
-        endpoint = _request(client, state.endpoint_name)
-        ready = _verify(
-            client,
-            endpoint,
-            record,
-            plan,
-            revision=record["config_version"],
-            percentage=state.challenger_percentage,
-        )
-        if endpoint.get("pending_config"):
-            raise ValueError("An unowned pending endpoint configuration blocks rollout.")
+        ready = _committed_ready(client, record, plan, state)
         return _result(record, None if ready else "HOLD")
 
 
@@ -414,13 +431,7 @@ def hold_completed_rollout(
     existing guarded alias API. It may persist an alias receipt with store.write
     while this context retains ownership; no unverified caller state is accepted.
     """
-    host = _host(client)
-    _, initial_state, _ = _validated(store.load(), host)
-    with _admission(admission, host, initial_state.endpoint_name):
-        record = store.load()
-        plan, state, _ = _validated(record, host)
-        if state.endpoint_name != initial_state.endpoint_name:
-            raise ValueError("Rollout endpoint changed after admission selection.")
+    with _admitted_rollout(client, store, admission) as (record, plan, state, _):
         if record["status"] != "COMMITTED" or state.phase != "COMPLETE":
             raise ValueError("Guarded promotion requires a committed COMPLETE rollout.")
         endpoint = _request(client, state.endpoint_name)
@@ -506,27 +517,10 @@ def advance_rollout(
     clock: Callable[[], datetime] = _now,
 ) -> RolloutResult:
     """Decide at most one step; COMPLETE is durable but never mutates model aliases."""
-    host = _host(client)
-    initial = store.load()
-    _, initial_state, _ = _validated(initial, host)
-    with _admission(admission, host, initial_state.endpoint_name):
-        record = store.load()
-        plan, state, policy = _validated(record, host)
-        if state.endpoint_name != initial_state.endpoint_name:
-            raise ValueError("Rollout endpoint changed after admission selection.")
+    with _admitted_rollout(client, store, admission) as (record, plan, state, policy):
         if record["status"] == "PREPARED":
             return _reconcile(client, store, record, plan, state, clock)
-        endpoint = _request(client, state.endpoint_name)
-        ready = _verify(
-            client,
-            endpoint,
-            record,
-            plan,
-            revision=record["config_version"],
-            percentage=state.challenger_percentage,
-        )
-        if endpoint.get("pending_config"):
-            raise ValueError("An unowned pending endpoint configuration blocks rollout.")
+        ready = _committed_ready(client, record, plan, state)
         if not ready:
             return _result(record, "HOLD")
         timestamp = _time(clock())

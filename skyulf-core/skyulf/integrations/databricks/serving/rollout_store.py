@@ -52,13 +52,18 @@ class MLflowRolloutStore:
 
     def load(self) -> dict[str, Any]:
         """Verify the pointer, JSON digest, schema and explicit run before reuse."""
+        return self._verified_receipt()[0]
+
+    def _verified_receipt(self) -> tuple[dict[str, Any], str]:
+        """Keep the digest of the exact verified read for write acknowledgement."""
         raw = self._pointer()
         try:
             pointer = json.loads(raw) if isinstance(raw, str) else None
             if not isinstance(pointer, dict) or set(pointer) != {"receipt_id", "sha256"}:
                 raise ValueError("Missing or malformed rollout receipt pointer.")
             value = self._read(pointer["receipt_id"])
-            if finite_json_digest(value) != pointer["sha256"]:
+            digest = finite_json_digest(value)
+            if digest != pointer["sha256"]:
                 raise ValueError("Rollout receipt digest differs from its pointer.")
             if (
                 type(value.get("schema_version")) is not int
@@ -67,7 +72,7 @@ class MLflowRolloutStore:
                 or value.get("receipt_id") != pointer["receipt_id"]
             ):
                 raise ValueError("Rollout receipt identity or schema differs.")
-            return value
+            return value, digest
         except (KeyError, TypeError) as exc:
             raise ValueError("Missing or malformed rollout receipt.") from exc
 
@@ -89,7 +94,7 @@ class MLflowRolloutStore:
             raise ValueError("Written rollout receipt failed artifact readback.")
         pointer = json.dumps({"receipt_id": record["receipt_id"], "sha256": digest})
         self.client.set_tag(self.run_id, _POINTER, pointer)
-        readback = self.load()
-        if finite_json_digest(readback) != digest:
+        readback, verified_digest = self._verified_receipt()
+        if verified_digest != digest:
             raise ValueError("Written rollout receipt failed pointer readback.")
         return readback
