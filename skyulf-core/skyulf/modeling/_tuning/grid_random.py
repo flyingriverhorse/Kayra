@@ -10,19 +10,21 @@ search.
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from sklearn.model_selection import ParameterGrid, ParameterSampler
+from sklearn.svm import SVC
 
-from ...data.coverage import transform_evaluation
 from ...engines.sklearn_bridge import SklearnBridge
 from .._class_weights import sample_weight_for_fit, split_class_weight_params
-from .._cv_weights import fit_preprocessor, prepare_weights, take_weights
+from .._cv_weights import prepare_weights, take_weights
 from .._evaluation.common import sanitize_metrics
 from .._evaluation.metrics import calculate_classification_metrics, calculate_regression_metrics
 from .._sample_weights import SampleWeightError
 from ..base import BaseModelCalculator
+from ..cross_validation import _apply_fold_preprocessing
+from .cv_policy import FrozenSplit, take_rows
 from .fold_pipeline import FoldAwareModelStep
 from .metrics import resolve_scorer
 from .params import clean_search_space, instantiate_model, seed_params
@@ -47,69 +49,6 @@ def generate_search_candidates(config: TuningConfig) -> list[dict[str, Any]]:
     )
 
 
-def evaluate_candidate_cv(
-    candidate_idx: int,
-    params: dict[str, Any],
-    model_class: Any,
-    cv: Any,
-    X_for_search: Any,
-    y_for_search: Any,
-    metric: str,
-    log_callback: Callable[[str], None] | None,
-    preprocessing: FoldPreprocessor | None = None,
-    fold_errors: list[str] | None = None,
-    seed_params_overlay: dict[str, Any] | None = None,
-    *,
-    model_calculator: BaseModelCalculator,
-    sample_weight: Any = None,
-    evaluation_coverage: list[dict[str, Any]] | None = None,
-) -> float:
-    """Cross-validates one grid/random-search candidate and returns its mean fold score.
-
-    Fold failures are logged and penalized with ``-inf`` instead of raised, so a single
-    bad hyperparameter combination doesn't abort the whole search. A candidate whose
-    folds only *partly* succeeded is penalized the same way: the mean of the survivors
-    is not a complete-CV score, and ranking candidates over different surviving subsets
-    lets a broken candidate win on folds the healthy one was never scored on.
-    """
-    fold_scores = []
-
-    # Ensure numpy
-    X_any = cast(Any, X_for_search)
-    y_any = cast(Any, y_for_search)
-    X_arr = X_any.to_numpy() if hasattr(X_any, "to_numpy") else X_any
-    y_arr = y_any.to_numpy() if hasattr(y_any, "to_numpy") else y_any
-
-    for fold_idx, (train_idx, val_idx) in enumerate(cv.split(X_arr, y_arr)):
-        coverage: dict[str, Any] = {"input_rows": len(val_idx)}
-        score = fit_and_score_candidate_fold(
-            candidate_idx=candidate_idx,
-            fold_idx=fold_idx,
-            params=params,
-            model_class=model_class,
-            cv=cv,
-            X_any=X_any,
-            y_any=y_any,
-            X_arr=X_arr,
-            y_arr=y_arr,
-            train_idx=train_idx,
-            val_idx=val_idx,
-            metric=metric,
-            log_callback=log_callback,
-            preprocessing=preprocessing,
-            fold_errors=fold_errors,
-            seed_params_overlay=seed_params_overlay,
-            model_calculator=model_calculator,
-            sample_weight=sample_weight,
-            evaluation_coverage=coverage,
-        )
-        if evaluation_coverage is not None:
-            evaluation_coverage.append({"fold": fold_idx + 1, **coverage})
-        fold_scores.append(score)
-
-    return _complete_candidate_score(fold_scores, candidate_idx, log_callback)
-
-
 def _complete_candidate_score(
     fold_scores: list[float], candidate_idx: int, log_callback: Callable[[str], None] | None
 ) -> float:
@@ -125,11 +64,6 @@ def _complete_candidate_score(
     return float(np.mean(fold_scores)) if fold_scores else -float("inf")
 
 
-def _slice_fold_rows(data: Any, indices: Any) -> Any:
-    """Select fold rows by position without changing their container type."""
-    return data.iloc[indices] if hasattr(data, "iloc") else data[indices]
-
-
 def _score_candidate_fold(
     model: Any,
     X_valid: Any,
@@ -137,15 +71,29 @@ def _score_candidate_fold(
     y_original: Any,
     y_encoded: Any,
     preprocessing: Any,
-    metric: str,
-    problem_type: str | None,
+    metric: str | Callable[..., float],
+    model_calculator: BaseModelCalculator,
+    evaluation_metrics: dict[str, float] | None,
 ) -> float:
-    """Score in the original label space, consistently with the other searchers."""
-    scorer = resolve_scorer(metric, y_original, problem_type)
+    """Score and report outer metrics using the same original-label view."""
+    scorer = resolve_scorer(metric, y_original, getattr(model_calculator, "problem_type", None))
     view, original_valid = _candidate_evaluation_view(
         model, y_valid, y_original, y_encoded, preprocessing
     )
-    return scorer(view, X_valid, original_valid)
+    score = scorer(view, X_valid, original_valid)
+    if evaluation_metrics is not None:
+        calculate = (
+            calculate_classification_metrics
+            if model_calculator.problem_type == "classification"
+            else calculate_regression_metrics
+        )
+        # A custom scorer may mutate its view or decoded targets.
+        if not isinstance(metric, str):
+            view, original_valid = _candidate_evaluation_view(
+                model, y_valid, y_original, y_encoded, preprocessing
+            )
+        evaluation_metrics.update(sanitize_metrics(calculate(view, X_valid, original_valid)))
+    return score
 
 
 def _candidate_evaluation_view(
@@ -163,26 +111,22 @@ def _candidate_evaluation_view(
     return view, original_valid
 
 
-def _collect_candidate_metrics(
-    metrics: dict[str, float],
-    model: Any,
-    X: Any,
-    y: Any,
-    original_y: Any,
-    encoded_y: Any,
-    preprocessing: Any,
-    problem_type: str,
+def _skip_unused_svc_calibration(
+    model: Any, params: dict[str, Any], metric: Any, evaluation_metrics: dict | None
 ) -> None:
-    """Evaluate a fitted outer-fold model without adding another training pass."""
-    view, original_valid = _candidate_evaluation_view(
-        model, y, original_y, encoded_y, preprocessing
-    )
-    calculate = (
-        calculate_classification_metrics
-        if problem_type == "classification"
-        else calculate_regression_metrics
-    )
-    metrics.update(sanitize_metrics(calculate(view, X, original_valid)))
+    """Avoid Platt's internal CV on disposable fits scored only through predict."""
+    if (
+        type(model) is SVC
+        and evaluation_metrics is None
+        and type(metric) is str
+        and metric in ("accuracy", "balanced_accuracy", "precision", "recall", "f1")
+        and model.probability is True
+        and "probability" not in params
+        and type(model.random_state) is int
+        and model.verbose is False
+        and model.max_iter == -1
+    ):
+        model.probability = False
 
 
 def fit_and_score_candidate_fold(
@@ -215,28 +159,26 @@ def fit_and_score_candidate_fold(
     every failure message is appended so the search can surface them if every trial fails.
     """
     # Split
-    X_train_fold = _slice_fold_rows(X_any, train_idx)
-    y_train_fold = _slice_fold_rows(y_any, train_idx)
-    X_val_fold = _slice_fold_rows(X_any, val_idx)
-    y_val_fold = _slice_fold_rows(y_any, val_idx)
+    X_train_fold = take_rows(X_any, train_idx)
+    y_train_fold = take_rows(y_any, train_idx)
+    X_val_fold = take_rows(X_any, val_idx)
+    y_val_fold = take_rows(y_any, val_idx)
     y_original = y_train_fold
 
     fold_weight = prepare_weights(
         take_weights(sample_weight, train_idx), len(train_idx), preprocessing
     )
 
-    # Instantiate and Fit
-    # Note: We must handle potential errors (e.g. incompatible params)
     try:
-        # F-15: refit preprocessing inside the fold so its statistics
-        # never see this fold's held-out rows (inside the try so a
-        # preprocessing failure is contained like a model-fit failure).
-        if preprocessing is not None:
-            X_train_fold, y_train_fold, fold_weight = fit_preprocessor(
-                preprocessing, X_train_fold, y_train_fold, fold_weight
-            )
-        X_val_fold, y_val_fold, _coverage = transform_evaluation(
-            preprocessing, X_val_fold, y_val_fold, coverage_out=evaluation_coverage
+        # Contain preprocessing failures within the fold just like model-fit failures.
+        X_train_fold, y_train_fold, X_val_fold, y_val_fold, fold_weight = _apply_fold_preprocessing(
+            preprocessing,
+            X_train_fold,
+            y_train_fold,
+            X_val_fold,
+            y_val_fold,
+            fold_weight,
+            evaluation_coverage=evaluation_coverage,
         )
 
         X_train_fold, y_train_fold = SklearnBridge.to_sklearn(
@@ -250,6 +192,7 @@ def fit_and_score_candidate_fold(
             {**model_calculator.default_params, **(seed_params_overlay or {}), **params},
         )
         model = instantiate_model(model_class, constructor_params)
+        _skip_unused_svc_calibration(model, params, metric, evaluation_metrics)
         sample_weight = sample_weight_for_fit(model, class_weight, y_train_fold, fold_weight)
         fit_kwargs = {"sample_weight": sample_weight} if sample_weight is not None else {}
         model.fit(X_train_fold, y_train_fold, **fit_kwargs)
@@ -262,20 +205,9 @@ def fit_and_score_candidate_fold(
             y_train_fold,
             preprocessing,
             metric,
-            getattr(model_calculator, "problem_type", None),
+            model_calculator,
+            evaluation_metrics,
         )
-
-        if evaluation_metrics is not None:
-            _collect_candidate_metrics(
-                evaluation_metrics,
-                model,
-                X_val_fold,
-                y_val_fold,
-                y_original,
-                y_train_fold,
-                preprocessing,
-                model_calculator.problem_type,
-            )
 
         if log_callback:
             n_splits = cv.get_n_splits(X_arr, y_arr)
@@ -316,6 +248,50 @@ def evaluate_search_candidates(
 
     Returns the collected trials, the best score, and the best params (or ``None`` if all failed).
     """
+
+    def score_candidate(
+        candidate_idx: int, params: dict[str, Any]
+    ) -> tuple[float, list[dict[str, Any]]]:
+        """Keep per-fold logging and reject partial CV results for both search strategies."""
+        evaluation_coverage: list[dict[str, Any]] = []
+        fold_scores = []
+
+        # Verified partitions already contain every index, independent of the frame.
+        X_arr, y_arr = X_for_search, y_for_search
+        if type(cv) is not FrozenSplit:
+            X_arr = X_arr.to_numpy() if hasattr(X_arr, "to_numpy") else X_arr
+            y_arr = y_arr.to_numpy() if hasattr(y_arr, "to_numpy") else y_arr
+
+        for fold_idx, (train_idx, val_idx) in enumerate(cv.split(X_arr, y_arr)):
+            coverage: dict[str, Any] = {"input_rows": len(val_idx)}
+            score = fit_and_score_candidate_fold(
+                candidate_idx=candidate_idx,
+                fold_idx=fold_idx,
+                params=params,
+                model_class=model_class,
+                cv=cv,
+                X_any=X_for_search,
+                y_any=y_for_search,
+                X_arr=X_arr,
+                y_arr=y_arr,
+                train_idx=train_idx,
+                val_idx=val_idx,
+                metric=metric,
+                log_callback=log_callback,
+                preprocessing=preprocessing,
+                fold_errors=fold_errors,
+                seed_params_overlay=seed_params_overlay,
+                model_calculator=model_calculator,
+                sample_weight=sample_weight,
+                evaluation_coverage=coverage,
+            )
+            evaluation_coverage.append({"fold": fold_idx + 1, **coverage})
+            fold_scores.append(score)
+
+        return _complete_candidate_score(
+            fold_scores, candidate_idx, log_callback
+        ), evaluation_coverage
+
     total_candidates = len(candidates)
     trials: list[dict[str, Any]] = []
     best_score = -float("inf")
@@ -325,26 +301,7 @@ def evaluate_search_candidates(
         if log_callback:
             log_callback(f"Evaluating Candidate {i + 1}/{total_candidates}: {params}")
 
-        # Use custom cross-validation loop to enable per-fold logging and progress tracking.
-        # We instantiate the model with the current candidate parameters and evaluate it
-        # using the configured CV strategy.
-        coverage: list[dict[str, Any]] = []
-        mean_score = evaluate_candidate_cv(
-            i,
-            params,
-            model_class,
-            cv,
-            X_for_search,
-            y_for_search,
-            metric,
-            log_callback,
-            preprocessing,
-            fold_errors,
-            seed_params_overlay,
-            model_calculator=model_calculator,
-            sample_weight=sample_weight,
-            evaluation_coverage=coverage,
-        )
+        mean_score, coverage = score_candidate(i, params)
 
         if log_callback:
             log_callback(f"Candidate {i + 1} Mean Score: {mean_score:.4f}")

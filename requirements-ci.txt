@@ -20,7 +20,7 @@ urllib3>=2.8.0,<3.0.0               # Same HTTP security floor as the applicatio
 celery>=5.4.0
 redis>=5.0.0,<6.0.0
 slowapi>=0.1.9                       # Imported by backend/main.py + middleware/rate_limiter.py — needed for ty type-resolution in CI
-sentry-sdk[fastapi]>=2.0.0           # Optional runtime dep (Sentry init in main.py / celery_worker.py); installed so ty can resolve `sentry_sdk.integrations.*` imports
+sentry-sdk[fastapi]>=2.61.1,<3       # Match the runtime transaction and privacy APIs
 
 # ML stack used by tests
 pandas>=2.0.0,<3.0.0
@@ -36,7 +36,7 @@ sklearn-compat==0.1.5               # 0.1.6 breaks imbalanced-learn's g_score ta
 joblib>=1.3.0
 optuna>=3.0.0                        # Imported by skyulf-core/tests/test_tuning_engine.py — needed for ty type-resolution in CI
 Mako>=1.4.2                          # Same Alembic template security floor as runtime
-optuna-integration>=3.0.0            # HAS_OPTUNA also requires this fallback import path to succeed (see skyulf-core/skyulf/modeling/_tuning/strategies/optuna.py)
+optuna-integration>=3.0.0            # Supplies OptunaSearchCV for the optional sklearn integration
 cmaes>=0.10.0                        # Required by optuna's CmaEsSampler, exercised in test_tuning_engine.py
 matplotlib>=3.7.0                    # Imported by skyulf-core/tests/test_profiling_visualizer.py — needed for ty type-resolution in CI
 rich>=13.0.0                         # Imported by skyulf-core/tests/test_profiling_visualizer.py — needed for ty type-resolution in CI
@@ -57,5 +57,4 @@ ruff==0.15.16                      # Match pre-commit and local Python/Markdown 
 lizard>=1.23.0
 ty>=0.0.55,<0.0.76
 pandas-stubs>=3.0.3.260530
-orjson>=3.9.0
 pyscan-rs>=2.1.3                     # Dependency vulnerability scanner (OSV) for the security CI gate

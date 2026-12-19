@@ -196,6 +196,7 @@ resources:
               <<: *lifecycle_parameters
               decision_result_state: '{{tasks.model_decision.result_state}}'
               workspace_host: ${workspace.host}
+              bundle_target: ${bundle.target}
 
 
         - task_key: monitoring_allowed

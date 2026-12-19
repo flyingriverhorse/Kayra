@@ -9,7 +9,6 @@ from sklearn.ensemble import BaggingRegressor, VotingRegressor
 from sklearn.linear_model import Ridge
 from sklearn.tree import DecisionTreeRegressor
 
-from skyulf.modeling._tuning import engine as tuning_engine
 from skyulf.modeling._tuning.engine import TuningCalculator
 from skyulf.modeling._tuning.schemas import TuningConfig
 from skyulf.modeling.classification import (
@@ -197,28 +196,26 @@ def test_capability_probe_preserves_required_searchable_structure() -> None:
     assert np.isfinite(model.predict(X.to_numpy())).all()
 
 
-def test_legacy_estimator_tags_still_admit_missing_features(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Supported sklearn releases before get_tags must retain native NaN tuning."""
+def test_tuning_respects_custom_estimator_missing_value_tags() -> None:
+    """A tree subclass can opt out of its parent's native NaN support."""
 
-    class LegacyTaggedTree(DecisionTreeRegressor):
-        """Expose the tag API used by the supported sklearn 1.4 and 1.5 releases."""
+    class StrictTree(DecisionTreeRegressor):
+        """Declare a stricter input contract than the underlying tree."""
 
-        def _get_tags(self) -> dict[str, bool]:
-            """Report the capability consumed by the older estimator-tag contract."""
-            return {"allow_nan": True}
+        def __sklearn_tags__(self) -> Any:
+            """Override the public tag that controls missing-value admission."""
+            tags = super().__sklearn_tags__()
+            tags.input_tags.allow_nan = False
+            return tags
 
-    monkeypatch.setattr(tuning_engine, "get_tags", None)
     X, y = _missing_data()
-    calculator = SklearnCalculator(LegacyTaggedTree, {}, "regression")
-    model, result = TuningCalculator(calculator).fit(
-        X,
-        y,
-        TuningConfig(strategy="grid", metric="r2", search_space={"max_depth": [2]}, cv_folds=2),
-    )
-    assert result.best_params == {"max_depth": 2}
-    assert np.isfinite(model.predict(X.to_numpy())).all()
+    calculator = SklearnCalculator(StrictTree, {}, "regression")
+    with pytest.raises(ValueError, match=r"Input features \(X\) contain NaN"):
+        TuningCalculator(calculator).fit(
+            X,
+            y,
+            TuningConfig(strategy="grid", metric="r2", search_space={"max_depth": [2]}, cv_folds=2),
+        )
 
 
 @pytest.mark.parametrize("invalid", ["features_inf", "target_nan", "target_inf"])

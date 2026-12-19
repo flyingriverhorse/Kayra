@@ -1,11 +1,13 @@
 """Link the existing training evidence from one compact final notebook overview."""
 
+import re
 from collections.abc import Callable, Iterable
 from html import escape
 from itertools import islice
 from typing import Any
 from urllib.parse import quote, urlsplit
 
+from ..charts.evaluation_chart_data import branch_chart_settings
 from .training_node_output import training_report_document
 
 _UNAVAILABLE = "Unavailable; inspect the fitting run artifacts"
@@ -201,7 +203,7 @@ def _chart_cell(client: Any, identity: dict, run: Any, origin: str, request: dic
         )
     if "charts_source" in identity and source is None:
         return "Winner only; see the selected model"
-    if request is not None and not (request.get("config", {}).get("evaluation_charts") or {}).get(
+    if request is not None and not (branch_chart_settings(request, identity["name"]) or {}).get(
         "enabled"
     ):
         return "Off"
@@ -264,13 +266,38 @@ def _model_row(client: Any, identity: dict, origin: str, request: dict | None) -
     return "<tr>" + "".join(f"<td>{cell}</td>" for cell in cells) + "</tr>"
 
 
+def _manual_score_hint(payload: dict, request: dict, target: str) -> str:
+    """Offer one run with the actual candidate, never a guessed version or a second handoff."""
+    config = request.get("config") or {}
+    if (
+        payload.get("action") != "train"
+        or payload.get("score_requested") is not False
+        or payload.get("recovery_required")
+        or "components" in payload
+        or config.get("prediction_delivery") == "endpoint"
+        or config.get("score_model_selection") != "pinned_version"
+        or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", target)
+    ):
+        return ""
+    result = payload.get("result", {})
+    version = str(result.get("candidate", result).get("model_version"))
+    if not re.fullmatch(r"[1-9][0-9]*", version):
+        return ""
+    return (
+        "<p>To score this candidate once, run this from the deployed project directory. "
+        "Replace YOUR_PROFILE with your CLI profile. The saved version and aliases stay unchanged.</p>"
+        f"<pre>databricks bundle run score -t {target} --profile YOUR_PROFILE "
+        f"--params score_model_version={version}</pre>"
+    )
+
+
 def render_training_summary(
-    client: Any, run_id: str, payload: dict, *, workspace_host: str = ""
+    client: Any, run_id: str, payload: dict, *, workspace_host: str = "", bundle_target: str = ""
 ) -> str:
     """Show a per-model index of existing evidence at the top of the final report."""
     origin = _origin(workspace_host)
     request = _document(client, run_id, "lifecycle/request.json")
-    sections = ["<h2>Where to look</h2>"]
+    sections = ["<h2>Where to look</h2>", _manual_score_hint(payload, request or {}, bundle_target)]
     candidate = payload.get("model_set_candidate")
     if candidate:
         sections.append(
@@ -317,13 +344,18 @@ def render_final_training_report(
     run_id: str,
     workspace_host: str,
     render: Callable[[dict], str],
+    bundle_target: str = "",
 ) -> str:
     """Keep the lifecycle result visible even when optional evidence cannot be retrieved."""
     from skyulf.integrations.mlflow.shared._client import make_tracking_client  # noqa: PLC0415
 
     try:
         summary = render_training_summary(
-            make_tracking_client(tracking_uri), run_id, payload, workspace_host=workspace_host
+            make_tracking_client(tracking_uri),
+            run_id,
+            payload,
+            workspace_host=workspace_host,
+            bundle_target=bundle_target,
         )
     except Exception:  # noqa: BLE001 - presentation must not trigger lifecycle retries
         summary = f"<h2>Where to look</h2><p>{_UNAVAILABLE}</p>"

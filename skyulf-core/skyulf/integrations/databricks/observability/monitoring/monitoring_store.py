@@ -1,13 +1,21 @@
 """Owned Delta inventory and immutable observation history for shared dashboards."""
 
 import json
+import logging
 import time
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
 from ...shared._contracts import table_name
-from .monitoring_config import MonitorConfig, json_digest, qualified_name, store_namespace
+from .monitoring_config import (
+    MonitorConfig,
+    json_digest,
+    qualified_name,
+    store_namespace,
+    unique_json_object,
+    validate_monitor_scope,
+)
 from .monitoring_dashboard_views import (
     FULL_OBSERVATION,
     complete_observations_query,
@@ -35,6 +43,12 @@ RESULT_SCHEMA = (
 
 def inventory_row(config: MonitorConfig, now: datetime) -> dict[str, Any]:
     """Keep an enrolled model visible even before its first successful measurement."""
+    payload = config.payload()
+    return {**_inventory_fields(config, payload), "config_json": _json(payload), "updated_at": now}
+
+
+def _inventory_fields(config: MonitorConfig, payload: dict) -> dict[str, Any]:
+    """Build the identity and controls checked on reads without re-encoding stored JSON."""
     catalog, schema, _ = config.model_name.split(".")
     selection = (
         f"version:{config.model_version}" if config.model_version else f"alias:{config.model_alias}"
@@ -49,9 +63,7 @@ def inventory_row(config: MonitorConfig, now: datetime) -> dict[str, Any]:
         "selection": selection,
         "expected_interval_hours": float(config.expected_interval_hours),
         "enabled": config.enabled,
-        "config_digest": json_digest(config.payload()),
-        "config_json": _json(config.payload()),
-        "updated_at": now,
+        "config_digest": json_digest(payload),
     }
 
 
@@ -69,8 +81,9 @@ def result_row(
     error_message: str | None = None,
 ) -> dict[str, Any]:
     """Fingerprint the exact cutoff, policy and snapshots; retain per-model metric units."""
+    payload = config.payload()
     identity = {
-        "config": config.payload(),
+        "config": payload,
         "version": version,
         "as_of": as_of.isoformat(),
         "window_start": window_start.isoformat(),
@@ -81,7 +94,7 @@ def result_row(
     return {
         "report_id": json_digest(identity),
         "monitor_id": config.monitor_id,
-        "config_digest": json_digest(config.payload()),
+        "config_digest": json_digest(payload),
         "environment": config.environment,
         "project": config.project,
         "model_name": config.model_name,
@@ -201,10 +214,54 @@ def ensure_monitoring_store(spark: Any, catalog: str, schema: str) -> str:
     if missing:
         spark.sql(f"CREATE SCHEMA IF NOT EXISTS {table_name(namespace)}").collect()
     for name in missing:
-        _create_store_object(spark, namespace, name, tables.get(name), views.get(name))
-        if not _compatible_store_object(spark, namespace, name, tables.get(name)):
-            raise ValueError(f"Monitoring object missing after creation: {namespace}.{name}.")
+        ddl = tables.get(name)
+        try:
+            _create_store_object(spark, namespace, name, ddl, views.get(name))
+        except Exception as exc:  # noqa: BLE001 - Spark wraps Delta errors differently by runtime
+            # IF NOT EXISTS still races on the first commit to an empty Delta log.
+            if ddl is None or not _first_commit_conflict(exc):
+                raise
+            if not _compatible_winner(spark, namespace, name, ddl):
+                raise
+        else:
+            if not _compatible_store_object(spark, namespace, name, ddl):
+                raise ValueError(f"Monitoring object missing after creation: {namespace}.{name}.")
     return namespace
+
+
+def _compatible_winner(spark: Any, namespace: str, name: str, ddl: str) -> bool:
+    """The first Delta commit can precede catalog registration. Only absence is transient."""
+    for delay in (0.0, 0.2, 0.4, 0.6):
+        if delay:
+            time.sleep(delay)
+        if _compatible_store_object(spark, namespace, name, ddl):
+            return True
+    return False
+
+
+def _first_commit_conflict(error: Exception) -> bool:
+    """Recognize possible first-commit races by structured condition or exact runtime class."""
+    try:
+        method = getattr(error, "getCondition", None)
+        if method is None:
+            method = getattr(error, "getErrorClass", None)
+        condition = method() if method is not None else None
+        if condition is not None:
+            # A concurrent creator can populate the location before its first commit.
+            # Only a compatible catalog entry can confirm that creation succeeded.
+            return condition in (
+                "DELTA_PROTOCOL_CHANGED",
+                "DELTA_CREATE_TABLE_WITH_NON_EMPTY_LOCATION",
+            )
+        java = getattr(error, "java_exception", None)
+        if java is not None:
+            return java.getClass().getName() == "io.delta.exceptions.ProtocolChangedException"
+    except Exception:  # noqa: BLE001 - unreadable exception metadata cannot prove a conflict
+        return False
+    return type(error).__name__ == "ProtocolChangedException" and type(error).__module__ in {
+        "delta.exceptions",
+        "delta.connect.exceptions",
+    }
 
 
 def _compatible_store_object(spark: Any, namespace: str, name: str, ddl: str | None) -> bool:
@@ -314,6 +371,8 @@ def enroll_monitor(
         require_reference_mutation,
     )
 
+    if config.enabled:
+        config.require_spark()
     row = inventory_row(config, datetime.now(UTC))
     if activation_started_ms is not None:
         validate_activation_order(activation_started_ms)
@@ -345,7 +404,36 @@ def store_initialized(spark: Any, namespace: str) -> bool:
 
 
 def load_enrolled_models(spark: Any, namespace: str, *, max_models: int = 10000) -> list[dict]:
-    """Read one bounded inventory snapshot without rewriting concurrent producer changes."""
+    """Read the entire bounded snapshot strictly, including disabled enrollments."""
+    return [
+        config.payload()
+        for config in load_enrolled_configs(spark, namespace, max_models=max_models)
+    ]
+
+
+def load_enrolled_configs(
+    spark: Any, namespace: str, *, max_models: int = 10000
+) -> list[MonitorConfig]:
+    """Keep the strictly validated inventory in typed form for observation."""
+    return _read_inventory(spark, namespace, max_models)
+
+
+def load_project_monitors(
+    spark: Any, namespace: str, environment: str, project: str, *, max_models: int = 10000
+) -> list[MonitorConfig]:
+    """Isolate unrelated control errors only after verifying the complete monitor identity.
+
+    Unreadable policies, ambiguous routing and duplicate IDs still block every project.
+    A mismatched control for a proven foreign identity is counted and never returned.
+    """
+    validate_monitor_scope(environment, project)
+    return _read_inventory(spark, namespace, max_models, (environment, project))
+
+
+def _read_inventory(
+    spark: Any, namespace: str, max_models: int, scope: tuple[str, str] | None = None
+) -> list[MonitorConfig]:
+    """Read an owned and bounded inventory snapshot."""
     name = qualified_name(f"{namespace}.model_inventory")
     if type(max_models) is not int or not 1 <= max_models <= 100000:
         raise ValueError("Inventory model limit must be between 1 and 100000.")
@@ -354,26 +442,52 @@ def load_enrolled_models(spark: Any, namespace: str, *, max_models: int = 10000)
     rows = spark.table(name).select("*").limit(max_models + 1).collect()
     if len(rows) > max_models:
         raise ValueError("Monitoring inventory exceeds the configured model limit.")
+    return _select_inventory(rows, scope)
+
+
+def _select_inventory(rows: list, scope: tuple[str, str] | None) -> list[MonitorConfig]:
+    """Enforce uniqueness even for excluded rows and warn once per snapshot."""
     configs = []
     seen = set()
+    skipped = 0
     for row in rows:
-        config = _inventory_config(row)
-        if config.monitor_id in seen:
+        config = _inventory_config(row, scope)
+        if row["monitor_id"] in seen:
             raise ValueError("Monitoring inventory integrity check failed.")
-        seen.add(config.monitor_id)
-        configs.append(config.payload())
+        seen.add(row["monitor_id"])
+        if config is None:
+            skipped += 1
+        elif scope is None or (config.environment, config.project) == scope:
+            configs.append(config)
+    if skipped:
+        logging.getLogger(__name__).warning(
+            "Excluded %d inconsistent foreign monitoring rows. Check the central inventory.",
+            skipped,
+        )
     return configs
 
 
-def _inventory_config(row: Any) -> MonitorConfig:
-    """Reject inconsistent controls so the runner and dashboard cannot disagree."""
-    payload = json.loads(row["config_json"])
+def _inventory_config(row: Any, scope: tuple[str, str] | None = None) -> MonitorConfig | None:
+    """Reject inconsistent controls unless a verified identity excludes this enrollment."""
+    payload = json.loads(
+        row["config_json"],
+        object_pairs_hook=lambda pairs: unique_json_object(
+            pairs, message="Duplicate monitoring inventory JSON key."
+        ),
+    )
     if "_activation_started_ms" in payload:
         validate_activation_order(payload.pop("_activation_started_ms"))
     config = MonitorConfig.from_dict(payload)
-    expected = inventory_row(config, datetime.now(UTC))
-    checked = set(expected) - {"updated_at", "config_json"}
-    if any(row[key] != expected[key] for key in checked):
+    expected = _inventory_fields(config, config.payload())
+    mismatches = {key for key, value in expected.items() if row[key] != value}
+    if mismatches:
+        controls = {"config_digest", "enabled", "expected_interval_hours"}
+        if (
+            scope is not None
+            and (config.environment, config.project) != scope
+            and mismatches <= controls
+        ):
+            return None
         raise ValueError("Monitoring inventory integrity check failed.")
     return config
 

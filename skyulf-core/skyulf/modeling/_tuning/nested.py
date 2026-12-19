@@ -10,8 +10,14 @@ import pandas as pd
 
 from .._cv_weights import preflight_weights, take_weights, weight_kwargs
 from ..cross_validation import _aggregate_metrics
-from .cv_policy import effective_cv_type, policy_description, policy_splitter
-from .grid_random import _slice_fold_rows, fit_and_score_candidate_fold
+from .cv_policy import (
+    FrozenSplit,
+    effective_cv_type,
+    policy_description,
+    policy_splitter,
+    take_rows,
+)
+from .grid_random import fit_and_score_candidate_fold
 from .metrics import resolve_metric
 from .nested_threshold import score_nested_threshold, select_nested_threshold
 from .params import seed_params
@@ -69,8 +75,8 @@ def _outer_score(
         cv=cv,
         X_any=X,
         y_any=y,
-        X_arr=np.asarray(X),
-        y_arr=np.asarray(y),
+        X_arr=X,
+        y_arr=y,
         train_idx=train,
         val_idx=test,
         metric=result.scoring_metric or resolve_metric(config, y, tuner.problem_type),
@@ -89,24 +95,33 @@ def _outer_score(
     return float(score), metrics
 
 
-def _nested_partitions(
+def prepare_nested_splits(
     X: Any,
     y: Any,
     config: TuningConfig,
-    inner_config: TuningConfig,
     problem_type: str,
     metadata: dict[str, np.ndarray],
-) -> tuple[Any, list[Any]]:
-    """Validate every inner and outer split before the first candidate is fitted."""
-    outer = policy_splitter(config, problem_type, y, metadata)
+    sample_weight: Any = None,
+    outer: FrozenSplit | None = None,
+) -> tuple[FrozenSplit, TuningConfig, list[FrozenSplit], FrozenSplit | None]:
+    """Validate all splits and weights, including for a fixed recipe on shared outer folds."""
+    outer_config, inner_config = _nested_configs(config, problem_type)
+    _require_fold_labels(y, outer_config, problem_type)
+    if outer is None:
+        outer = policy_splitter(outer_config, problem_type, y, metadata)
     inner = []
     for train, _test in outer.split(X, y):
-        _require_fold_labels(_slice_fold_rows(y, train), inner_config, problem_type)
+        fold_y = take_rows(y, train)
+        _require_fold_labels(fold_y, inner_config, problem_type)
         inner_metadata = {key: values[train] for key, values in metadata.items()}
-        inner.append(
-            policy_splitter(inner_config, problem_type, _slice_fold_rows(y, train), inner_metadata)
-        )
-    return outer, inner
+        inner.append(policy_splitter(inner_config, problem_type, fold_y, inner_metadata))
+    _preflight_nested_weights(sample_weight, outer, inner)
+    final_cv = policy_splitter(inner_config, problem_type, y, metadata)
+    preflight_weights(sample_weight, final_cv, X, y)
+    # A missing or stateful seed historically draws new folds after the outer searches.
+    if inner_config.cv_shuffle and not isinstance(inner_config.cv_random_state, (int, np.integer)):
+        return outer, inner_config, inner, None
+    return outer, inner_config, inner, final_cv
 
 
 def _evaluate_selected(
@@ -141,7 +156,7 @@ def _evaluate_selected(
             evaluation_coverage=coverage,
         )
         return score, {"metrics": metrics, "evaluation_coverage": coverage}
-    train_x, train_y = _slice_fold_rows(X, train), _slice_fold_rows(y, train)
+    train_x, train_y = take_rows(X, train), take_rows(y, train)
     selection = select_nested_threshold(
         tuner,
         train_x,
@@ -156,8 +171,8 @@ def _evaluate_selected(
         tuner,
         train_x,
         train_y,
-        _slice_fold_rows(X, test),
-        _slice_fold_rows(y, test),
+        take_rows(X, test),
+        take_rows(y, test),
         config,
         result.best_params,
         selection,
@@ -207,24 +222,17 @@ def run_nested_search(
     budgets apply independently to each inner search and the final search. Outer
     scores never participate in final hyperparameter selection.
     """
-    outer_config, inner_config = _nested_configs(config, tuner.problem_type)
-    _require_fold_labels(y, outer_config, tuner.problem_type)
     metadata = split_metadata or {}
-    outer, inner_splitters = _nested_partitions(
-        X, y, outer_config, inner_config, tuner.problem_type, metadata
+    outer, inner_config, inner_splitters, final_cv = prepare_nested_splits(
+        X, y, config, tuner.problem_type, metadata, sample_weight
     )
-    partitions = list(outer.split(np.asarray(X), np.asarray(y)))
-
-    _preflight_nested_weights(sample_weight, outer, inner_splitters, X, y)
-    final_cv = policy_splitter(inner_config, tuner.problem_type, y, metadata)
-    preflight_weights(sample_weight, final_cv, X, y)
     folds = []
-    for index, (train, test) in enumerate(partitions):
+    for index, (train, test) in enumerate(outer.split(X, y)):
         if log_callback:
             log_callback(
-                f"Nested CV outer fold {index + 1}/{len(partitions)}: starting inner search."
+                f"Nested CV outer fold {index + 1}/{outer.get_n_splits()}: starting inner search."
             )
-        train_x, train_y = _slice_fold_rows(X, train), _slice_fold_rows(y, train)
+        train_x, train_y = take_rows(X, train), take_rows(y, train)
         result = tuner.tune(
             train_x,
             train_y,
@@ -269,7 +277,8 @@ def run_nested_search(
 
     if log_callback:
         log_callback("Nested CV complete; starting separate final search on all training rows.")
-    final_cv = policy_splitter(inner_config, tuner.problem_type, y, metadata)
+    if final_cv is None:
+        final_cv = policy_splitter(inner_config, tuner.problem_type, y, metadata)
     final = tuner.tune(
         X,
         y,
@@ -328,15 +337,11 @@ def _nested_report(
     }
 
 
-def _preflight_nested_weights(weights: Any, outer: Any, inner: list[Any], X: Any, y: Any) -> None:
+def _preflight_nested_weights(weights: Any, outer: FrozenSplit, inner: list[FrozenSplit]) -> None:
     """Check outer and inner training weights before the first nested candidate fits."""
     if weights is None:
         return
-    preflight_weights(weights, outer, X, y)
-    for index, (train, _) in enumerate(outer.split(X, y)):
-        preflight_weights(
-            take_weights(weights, train),
-            inner[index],
-            _slice_fold_rows(X, train),
-            _slice_fold_rows(y, train),
-        )
+    # Validate all outer weights before inner folds to retain diagnostic order.
+    preflight_weights(weights, outer, None, None)
+    for (train, _), cv in zip(outer.partitions, inner, strict=True):
+        preflight_weights(take_weights(weights, train), cv, None, None)

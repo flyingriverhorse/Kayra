@@ -62,14 +62,16 @@ pip install skyulf-core[geo]
 # For text sentiment features
 pip install skyulf-core[text]
 
-# All non-geo optional runtime features
+# Local ML features and MLflow
 pip install skyulf-core[all]
 
 # Optional experiment tracking
 pip install skyulf-core[mlflow]
 ```
 
-`all` intentionally excludes the native geospatial stack; add `[geo]` only when you need geospatial nodes.
+Install `[geo]`, `[spark]`, `[delta]` or `[feature-store]` separately if you need
+geospatial nodes, experimental Spark support, local Delta tests or Databricks
+Feature Store lookups. Each of these extras is independent of `[all]`.
 
 ## Databricks Bundle template
 
@@ -92,14 +94,14 @@ Skyulf nodes run on a pandas or Polars engine, chosen per call:
 - **Auto-detection:** pass a `pandas` or `polars` DataFrame and the matching
   engine handles it. The quick start below passes a Polars frame, so it runs
   on the Polars engine.
-- **Fallback default:** when Skyulf must create a frame itself (no input data
-  to inspect), **pandas is the default** — the safer, better-covered path.
-  Polars is opt-in for the fallback:
+- **Polars is the default** when there is no recognized frame to inspect.
+  To use pandas as the fallback in the current thread or async context, call
+  `set_active_engine`. Recognized frames still select their own engine.
 
 ```python
 from skyulf.engines import EngineRegistry
 
-EngineRegistry.set_active_engine("polars")
+EngineRegistry.set_active_engine("pandas")
 ```
 
 ## Quick start

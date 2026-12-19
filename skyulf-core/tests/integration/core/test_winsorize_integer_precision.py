@@ -135,3 +135,37 @@ def test_arrow_uint64_clipping_retains_unsigned_bound_scalars():
     applier = WinsorizeApplier()
     for size in (len(frame), 1, 0):
         _assert_equal(applier.apply(frame.head(size), state), expected.head(size))
+
+
+@pytest.mark.parametrize("dtype", [pl.Int64, pl.UInt64])
+@pytest.mark.parametrize("values", [[0, 2, None, 4], [None, None], []])
+def test_polars_integer_fit_avoids_boxing_rows(monkeypatch, dtype, values):
+    """Native null removal must preserve integer quantiles without a Python list per column."""
+    frame = pl.Series("x", values, dtype=dtype).to_frame()
+
+    def forbid_list(series):
+        """Detect full-column boxing during fit."""
+        raise AssertionError("Fitting an integer column must not materialize a Python list.")
+
+    monkeypatch.setattr(pl.Series, "to_list", forbid_list)
+    state = WinsorizeCalculator().fit(
+        frame, {"columns": ["x"], "lower_percentile": 25, "upper_percentile": 75}
+    )
+    if 2 in values:
+        assert state["bounds"] == {"x": {"lower": 1, "upper": 3}}
+    else:
+        assert not state["bounds"]
+        assert state["warnings"] == ["Column 'x': Empty or non-numeric"]
+
+
+def test_polars_int128_fit_rejects_before_numpy_conversion(monkeypatch):
+    """Unsupported integer widths must fail without reaching the native NumPy converter."""
+    frame = pl.Series("x", [None, 2**80], dtype=pl.Int128).to_frame()
+
+    def forbid_numpy(series):
+        """Fail if a 128-bit column reaches a converter that can panic."""
+        raise AssertionError("Int128 cannot be converted to a native NumPy integer.")
+
+    monkeypatch.setattr(pl.Series, "to_numpy", forbid_numpy)
+    with pytest.raises(TypeError, match="Int128"):
+        WinsorizeCalculator().fit(frame, {"columns": ["x"]})

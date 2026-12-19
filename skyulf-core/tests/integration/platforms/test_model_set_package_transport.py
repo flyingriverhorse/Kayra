@@ -24,7 +24,7 @@ def test_packaging_downloads_only_pinned_component_payload(package, monkeypatch)
     client.get_model_version.return_value.source = resolved.model_uri
     monkeypatch.setattr(project, "make_registry_client", lambda *args: client)
 
-    directory = project._component_directory(
+    directory, _ = project._component_payload(
         resolved, "databricks://selected", "databricks-uc://selected"
     )
 

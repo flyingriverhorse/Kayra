@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import polars as pl
 import pytest
 
 from skyulf.preprocessing.scaling import (
@@ -12,6 +13,7 @@ from skyulf.preprocessing.scaling import (
     StandardScalerApplier,
     StandardScalerCalculator,
 )
+from skyulf.preprocessing.scaling._common import fit_scaler
 
 
 @pytest.fixture
@@ -127,3 +129,34 @@ def test_scaler_auto_column_selection(sample_df):
     assert "A" in params["columns"]
     assert "B" in params["columns"]
     assert "C" not in params["columns"]
+
+
+@pytest.mark.parametrize(
+    "calculator",
+    [
+        StandardScalerCalculator,
+        MinMaxScalerCalculator,
+        MaxAbsScalerCalculator,
+        RobustScalerCalculator,
+    ],
+)
+def test_scaler_selection_preserves_order_and_target_rules(calculator, sample_df):
+    """Automatic selection excludes targets but explicit order and empty selections win."""
+    for frame in (sample_df, pl.from_pandas(sample_df)):
+        calc = calculator()
+        assert calc.fit(frame, {"target_column": "A"})["columns"] == ["B"]
+        explicit = {"target_column": "A", "columns": ["B", "A"]}
+        assert calc.fit(frame, explicit)["columns"] == ["B", "A"]
+        assert calc.fit(frame, {"columns": []}) == {}
+
+
+def test_scaler_fit_skips_callback_when_no_numeric_columns_remain(sample_df):
+    """A frame with only text and the target must never reach an estimator."""
+
+    def unexpected_fit(*args):
+        """Detect a fit even if the resulting state is dropped."""
+        pytest.fail("No eligible columns")
+
+    text_and_target = sample_df[["A", "C"]]
+    for frame in (text_and_target, pl.from_pandas(text_and_target)):
+        assert fit_scaler(frame, {"target_column": "A"}, unexpected_fit) == {}

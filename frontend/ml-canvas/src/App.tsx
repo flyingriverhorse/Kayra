@@ -1,5 +1,6 @@
 import { lazy, Suspense } from 'react';
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, useLocation } from 'react-router-dom';
+import { recoverStaleRoute } from './core/staleRoute';
 import { Layout } from './components/Layout';
 import { Dashboard } from './pages/Dashboard';
 import { DataSources } from './pages/DataSources';
@@ -19,11 +20,9 @@ const AuditLogPage = lazy(() => import('./pages/AuditLogPage').then(m => ({ defa
 
 const RouteFallback = () => <PageSkeleton />;
 
-// Wrap each lazy route in its own boundary so a crash in EDA doesn't
-// blank the entire app — the user can navigate elsewhere or hit "Try
-// again" without reloading.
+// A failed module must not keep the next route in the same error state.
 const LazyRoute = ({ children }: { children: React.ReactNode }) => (
-  <ErrorBoundary>
+  <ErrorBoundary key={useLocation().pathname} onError={recoverStaleRoute}>
     <Suspense fallback={<RouteFallback />}>{children}</Suspense>
   </ErrorBoundary>
 );

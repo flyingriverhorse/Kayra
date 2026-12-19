@@ -28,7 +28,25 @@ from backend.eda.router import (
     _resolve_decomposition_file_path,
     _resolve_decomposition_s3_credentials,
     _run_decomposition_analysis,
+    get_latest_report,
+    get_report,
 )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", [get_latest_report, get_report])
+async def test_report_json_preserves_unicode_and_nulls(endpoint):
+    """Wide reports should reach the browser as UTF-8 bytes with valid JSON numbers."""
+    report = MagicMock(data_source_id=1)
+    report.to_dict.return_value = {"ölçüm": [1.5, float("nan"), float("inf"), None]}
+    session = AsyncMock()
+    session.get.return_value = report
+    session.execute.return_value = MagicMock()
+    session.execute.return_value.scalar_one_or_none.return_value = report
+    with patch("backend.eda.router.ensure_visible_in_demo", new_callable=AsyncMock):
+        response = await endpoint(1, session)
+    assert response.media_type == "application/json"
+    assert response.body == '{"ölçüm":[1.5,null,null,null]}'.encode()
 
 
 def _make_ds(**kwargs) -> DataSource:

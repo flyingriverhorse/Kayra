@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 
 from skyulf.integrations.databricks.observability.monitoring import (
-    monitoring_metrics as monitoring_metrics,
+    monitoring_metrics,
 )
 
 
@@ -25,6 +25,90 @@ def policy():
         "minimum_label_coverage": 0.5,
         "consecutive_windows": 1,
     }
+
+
+@pytest.mark.parametrize(
+    ("initial", "outcome", "expected"),
+    [
+        ("healthy", "error", "degraded"),
+        ("drift", "error", "drift"),
+        ("no_data", "error", "no_data"),
+        ("healthy", "awaiting", "healthy"),
+        ("healthy", "disabled", "healthy"),
+    ],
+)
+def test_performance_error_prevents_healthy_summary(monkeypatch, initial, outcome, expected):
+    """Broken policy reads must be visible without turning late labels into feature drift."""
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from skyulf.integrations.databricks.observability.monitoring import (
+        monitoring,
+        monitoring_output,
+        monitoring_performance,
+    )
+    from skyulf.integrations.databricks.observability.monitoring.monitoring_config import (
+        MonitorConfig,
+    )
+    from skyulf.integrations.databricks.observability.monitoring.spark import (
+        spark_monitoring_metrics,
+        spark_monitoring_reference,
+    )
+
+    config = MonitorConfig(
+        environment="test",
+        project="demo",
+        model_name="cat.models.model",
+        model_version="2",
+        source_table="cat.data.source",
+        prediction_table="cat.data.predictions",
+        label_table="cat.data.labels",
+        result_available_at_column="available",
+        execution_engine="spark",
+        reference_namespace="cat.monitoring",
+        performance_policy=policy() if outcome != "disabled" else {"mode": "off"},
+    )
+    now = datetime(2026, 10, 5, 12, tzinfo=UTC)
+    saved = SimpleNamespace(
+        manifest=SimpleNamespace(
+            input_columns=["x"], task="regression", classes=[], classification_probabilities=False
+        )
+    )
+    spec = SimpleNamespace(target_column="y")
+    loader = Mock(return_value=(saved, spec, None, {"model_version": "2"}))
+    metrics = [{"category": "drift", "status": "measured", "has_issue": initial == "drift"}]
+    builder = Mock(return_value={"status": initial, "metrics": metrics})
+    monkeypatch.setattr(spark_monitoring_reference, "load_spark_monitoring_reference", loader)
+    monkeypatch.setattr(spark_monitoring_metrics, "build_spark_monitoring_report", builder)
+    readers = (Mock(return_value=(None, None, {}, now)), Mock(return_value=(None, {})), ("id",))
+    monkeypatch.setattr(monitoring, "observation_readers", Mock(return_value=readers))
+    monkeypatch.setattr(monitoring, "_log_observation", Mock(return_value=None))
+    read = Mock(return_value={"status": "unavailable", "reason": "awaiting_labels"})
+    if outcome == "error":
+        read.side_effect = PermissionError("restricted snapshot")
+    monkeypatch.setattr(monitoring_performance, "observe_performance", read)
+    row = monitoring.observe_model(
+        None,
+        config,
+        as_of=now,
+        window_start=now - timedelta(days=1),
+        window_end=now,
+        tracking_uri=None,
+        registry_uri=None,
+        experiment_name=None,
+        namespace="cat.monitoring",
+    )
+    report = json.loads(row["report_json"])
+    assert report["status"] == row["status"] == expected
+    assert report["metrics"] == metrics
+    assert read.call_count == int(outcome != "disabled")
+    if outcome == "error":
+        assert report["performance"]["action"] == "none"
+        assert report["performance"]["status"] == "unavailable"
+    assert monitoring_output._report_result(row)["drift_status"] == (
+        "detected" if initial == "drift" else "not_detected"
+    )
 
 
 def test_performance_measurement_joins_mature_labels_and_excludes_unscored_rows():
@@ -96,6 +180,8 @@ def test_policy_observes_completed_window_with_current_label_cutoff(monkeypatch)
         prediction_table="cat.data.predictions",
         label_table="cat.data.labels",
         result_available_at_column="available",
+        execution_engine="spark",
+        reference_namespace="cat.monitor",
         performance_policy=policy(),
     )
     artifact = SimpleNamespace(
@@ -127,10 +213,20 @@ def test_policy_observes_completed_window_with_current_label_cutoff(monkeypatch)
             now,
         )
 
-    monkeypatch.setattr(performance, "read_current_observation", read)
+    from skyulf.integrations.databricks.observability.monitoring.spark import (
+        spark_monitoring_metrics,
+        spark_monitoring_sources,
+    )
+
     monkeypatch.setattr(
-        performance,
-        "read_labels",
+        spark_monitoring_metrics,
+        "build_spark_performance_report",
+        monitoring_metrics.build_performance_report,
+    )
+    monkeypatch.setattr(spark_monitoring_sources, "read_spark_observation", read)
+    monkeypatch.setattr(
+        spark_monitoring_sources,
+        "read_spark_labels",
         lambda *args: (labels, {"label_version": 8, "label_table_id": "labels"}),
     )
     monkeypatch.setattr(performance, "load_performance_history", lambda *args: [])
@@ -210,6 +306,8 @@ def test_performance_only_failure_reaches_training_data_gate(
         prediction_table="cat.data.predictions",
         label_table="cat.data.labels",
         result_available_at_column="available",
+        execution_engine="spark",
+        reference_namespace="cat.monitor",
         performance_policy=policy(),
     )
     from skyulf.integrations.databricks.observability.monitoring.performance.performance_policy import (
@@ -284,6 +382,8 @@ def test_noop_without_new_commit_still_measures_mature_performance(monkeypatch):
         prediction_table="cat.data.predictions",
         label_table="cat.data.labels",
         result_available_at_column="available",
+        execution_engine="spark",
+        reference_namespace="cat.monitor",
         performance_policy=policy(),
     )
     dbutils = Mock()
@@ -303,12 +403,15 @@ def test_noop_without_new_commit_still_measures_mature_performance(monkeypatch):
             "has_saved_batch": False,
         },
     )
-    run = Mock(return_value={"results": [], "failed": 0})
-    monkeypatch.setattr(tasks, "run_monitoring", run)
+    from skyulf.integrations.databricks.jobs.monitoring import spark_monitoring_job
+
+    run = Mock(return_value={"status": "queued"})
+    monkeypatch.setattr(spark_monitoring_job, "dispatch_monitoring_job", run)
     result = tasks.run_scoring_monitor_notebook(None, dbutils)
-    assert result == {"results": [], "failed": 0}
-    assert run.call_args.kwargs["performance_only"] is True
-    assert dbutils.jobs.taskValues.set.call_args.kwargs["value"]["status"] == "ready"
+    assert result == {"status": "queued"}
+    assert run.call_args.args[0]["noop"] is True
+    assert run.call_args.args[0]["has_saved_batch"] is False
+    assert dbutils.jobs.taskValues.set.call_args.kwargs["value"] == result
 
 
 def test_population_identity_changes_when_label_table_is_replaced():
@@ -368,7 +471,9 @@ def test_failed_observation_retains_unavailable_policy_window(monkeypatch):
 
 @pytest.mark.parametrize("namespace", [None, "cat.monitoring"])
 @pytest.mark.parametrize("historical", [False, True])
-def test_failed_performance_read_retains_required_windows(monkeypatch, namespace, historical):
+def test_failed_performance_read_retains_required_windows(
+    monkeypatch, namespace, historical, caplog
+):
     """Missing setup and external read failures must retain the policy's actual window count."""
     from unittest.mock import Mock
 
@@ -399,3 +504,12 @@ def test_failed_performance_read_retains_required_windows(monkeypatch, namespace
     assert result["required_windows"] == 3 and result["consecutive_failures"] == 0
     assert result["window_end"] == (window_end or datetime(2026, 10, 4, tzinfo=UTC)).isoformat()
     assert read.call_count == int(namespace is not None)
+    logs = [record for record in caplog.records if record.name == monitoring_performance.__name__]
+    if historical:
+        assert not logs
+    else:
+        [warning] = logs
+        assert warning.levelname == "WARNING"
+        assert config.monitor_id in warning.message
+        assert result["window_end"] in warning.message and "ValueError" in warning.message
+    assert "unreadable snapshot" not in caplog.text

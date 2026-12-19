@@ -178,7 +178,8 @@ set with a trailing underscore.
 
 - No `Pipeline.set_params(**kwargs)`-style grid-search integration — use the
   built-in `hyperparameter_tuner` modeling type instead (random / grid /
-  Optuna strategies under `modeling._tuning`).
+  Optuna strategies under `modeling._tuning`; import the tuning classes from
+  `skyulf.modeling`, as `_tuning` is internal and may change).
 - Custom sklearn transformers aren't auto-wrapped; you write a thin
   Calculator/Applier pair (see above) — usually a few lines more than a bare
   `TransformerMixin` subclass, in exchange for dual-engine support and JSON

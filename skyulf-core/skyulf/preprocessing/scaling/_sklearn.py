@@ -9,6 +9,8 @@ from ...utils import detect_numeric_columns
 from .._fitted_validation import _columns, local_state_fields
 from .._helpers import promote_configured_columns_to_float64, resolve_columns_then_to_numpy
 from .._schema import SkyulfSchema
+from ..base import BaseApplier
+from ..dispatcher import apply_dual_engine
 
 
 def scaler_fit_values(X: Any, config: dict[str, Any]) -> tuple[np.ndarray, list[str]]:
@@ -74,3 +76,15 @@ def apply_scaler_polars(X: Any, y: Any, params: dict[str, Any]) -> tuple[Any, An
     return X.with_columns(
         [pl.Series(column, values[:, index]) for index, column in enumerate(params["columns"])]
     ), y
+
+
+class _SklearnScalerApplier(BaseApplier):
+    """Replay a saved sklearn transformer while retaining paired labels."""
+
+    def apply(self, df: Any, params: dict[str, Any]) -> Any:
+        """Transform the fitted columns using the request's local engine."""
+        return apply_dual_engine(
+            df,
+            params,
+            {"pandas": apply_scaler_pandas, "polars": apply_scaler_polars},
+        )

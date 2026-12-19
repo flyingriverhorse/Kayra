@@ -2,7 +2,7 @@
 
 import json
 import os
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import Mock
@@ -223,12 +223,9 @@ def test_empty_increment_commits_watermark_and_replays_once(receipt_case, bootst
 
 
 def _assert_empty_monitoring_window(spark, source, target, result):
-    """A checkpoint without output must not refresh batch freshness in either reader."""
+    """A checkpoint without output must not refresh batch freshness for Spark monitoring."""
     from skyulf.integrations.databricks.observability.monitoring.monitoring_config import (
         MonitorConfig,
-    )
-    from skyulf.integrations.databricks.observability.monitoring.monitoring_sources import (
-        read_current_observation,
     )
     from skyulf.integrations.databricks.observability.monitoring.spark.spark_monitoring_sources import (
         read_spark_observation,
@@ -241,6 +238,8 @@ def _assert_empty_monitoring_window(spark, source, target, result):
     config = MonitorConfig(
         environment="test",
         project="empty_checkpoint",
+        execution_engine="spark",
+        reference_namespace="workspace.test",
         model_name="workspace.test.amount" if model_set else "workspace.test.set",
         model_version="1",
         source_table=source,
@@ -255,25 +254,24 @@ def _assert_empty_monitoring_window(spark, source, target, result):
             else {}
         ),
     )
-    start = spark.sql(f"DESCRIBE HISTORY {target} LIMIT 1").first().timestamp.replace(tzinfo=UTC)
+    # A collected Spark timestamp is local wall time on the Python driver.
+    history = spark.sql(f"DESCRIBE HISTORY {target} LIMIT 1")
+    committed_us = history.selectExpr("unix_micros(timestamp) AS committed_us").first().committed_us
+    start = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(microseconds=committed_us)
     end = datetime.now(UTC)
-    for reader in (read_current_observation, read_spark_observation):
-        current, predictions, evidence, observed = reader(
-            spark,
-            config,
-            "1",
-            ("id",),
-            ("city", "amount"),
-            probabilities=0,
-            as_of=end,
-            start=start,
-            end=end,
-        )
-        assert evidence["batches"] == [] and observed is None
-        if reader is read_current_observation:
-            assert current.empty and predictions.empty
-        else:
-            assert current.count() == predictions.count() == 0
+    current, predictions, evidence, observed = read_spark_observation(
+        spark,
+        config,
+        "1",
+        ("id",),
+        ("city", "amount"),
+        probabilities=0,
+        as_of=end,
+        start=start,
+        end=end,
+    )
+    assert evidence["batches"] == [] and observed is None
+    assert current.count() == predictions.count() == 0
 
 
 def test_maintenance_does_not_hide_an_unreceipted_data_write(receipt_case):

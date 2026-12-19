@@ -11,6 +11,7 @@ from skyulf.integrations.databricks.observability.monitoring import (
     monitoring_performance as monitoring_performance,
 )
 from skyulf.integrations.databricks.observability.monitoring.monitoring_config import MonitorConfig
+from skyulf.integrations.databricks.observability.monitoring.serving import serving_observation
 
 
 def config(**changes):
@@ -46,7 +47,6 @@ def artifact():
 
 def test_serving_reads_late_arrivals_at_cutoff_and_attributes_parent_version(monkeypatch):
     """Log ingestion time must not replace event time or a model-set component version."""
-    from skyulf.integrations.databricks.observability.monitoring.serving import serving_observation
 
     now = datetime(2026, 10, 6, tzinfo=UTC)
     start, end = now - timedelta(days=2), now - timedelta(days=1)
@@ -157,7 +157,6 @@ def test_performance_measurement_uses_event_keys_without_changing_training_spec(
 
 def test_serving_rejects_replaced_table_before_publishing_evidence(monkeypatch):
     """A table recreated during the read cannot retain the original source identity."""
-    from skyulf.integrations.databricks.observability.monitoring.serving import serving_observation
 
     now = datetime(2026, 10, 6, tzinfo=UTC)
     monkeypatch.setattr(
@@ -219,7 +218,7 @@ def test_online_observation_routes_event_keys_and_operational_evidence(
         "load_spark_monitoring_reference",
         Mock(return_value=(saved, spec, reference, {"model_version": "1"})),
     )
-    monkeypatch.setattr(monitoring, "read_serving_observation", reader)
+    monkeypatch.setattr(serving_observation, "read_serving_observation", reader)
     monkeypatch.setattr(spark_monitoring_sources, "read_spark_labels", label_reader)
     monkeypatch.setattr(spark_monitoring_metrics, "build_spark_monitoring_report", builder)
     monkeypatch.setattr(monitoring, "result_row", row_builder)
@@ -277,7 +276,7 @@ def test_partial_serving_capture_retains_performance_policy_and_visible_count(mo
         "serving": {"logging_error_count": 1},
     }
     monkeypatch.setattr(
-        monitoring_performance,
+        serving_observation,
         "read_serving_observation",
         lambda *a, **kw: (None, object(), evidence, now),
     )
@@ -447,7 +446,7 @@ def test_missing_label_table_awaits_labels_at_monitoring_time(monkeypatch):
     assert evidence["label_state"] == "awaiting_labels"
     now = datetime(2026, 10, 6, tzinfo=UTC)
     monkeypatch.setattr(
-        monitoring_performance,
+        serving_observation,
         "read_serving_observation",
         lambda *a, **kw: (None, predictions, {"serving": {}}, now),
     )
@@ -601,3 +600,30 @@ def test_enrollment_label_check_warns_on_missing_table_and_rejects_bad_columns(
     else:
         with pytest.raises(ValueError, match=expected):
             validate_serving_label_sources(spark, [selected], keys)
+
+
+@pytest.mark.parametrize("engine", ["local", "spark"])
+def test_observation_readers_keep_batch_keys_and_reject_online_native_features(engine):
+    """Both monitoring windows must enforce feature admission before serving overrides."""
+    from skyulf.integrations.databricks.observability.monitoring import monitoring_sources
+    from skyulf.integrations.databricks.observability.monitoring.spark import (
+        spark_monitoring_sources as distributed,
+    )
+
+    selected = config(execution_engine=engine, serving_endpoint=None)
+    spec = SimpleNamespace(record_key_columns=("entity", "period"))
+    artifact = SimpleNamespace(feature_lookup_json=None)
+    if engine == "local":
+        with pytest.raises(ValueError, match="re-enroll.*Spark"):
+            monitoring_sources.observation_readers(selected, artifact, spec)
+        return
+    reader, labels, keys = monitoring_sources.observation_readers(selected, artifact, spec)
+    assert keys == spec.record_key_columns
+    assert (reader, labels) == (
+        distributed.read_spark_observation,
+        distributed.read_spark_labels,
+    )
+    selected = config()
+    artifact.feature_lookup_json = "{}"
+    with pytest.raises(ValueError, match="Native feature monitoring requires Spark batch"):
+        monitoring_sources.observation_readers(selected, artifact, spec)

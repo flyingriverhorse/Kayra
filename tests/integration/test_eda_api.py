@@ -1,3 +1,5 @@
+import uuid
+
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -6,41 +8,39 @@ from backend.config import get_settings
 from backend.database.models import DataSource, EDAReport
 from backend.main import app
 
-# Setup async engine for tests
-settings = get_settings()
-# Use the same DB as the app (sqlite)
-DATABASE_URL = f"sqlite+aiosqlite:///{settings.DB_PATH}"
-engine = create_async_engine(DATABASE_URL, echo=False)
-TestingSessionLocal = async_sessionmaker(bind=engine, expire_on_commit=False)
+
+@pytest.fixture
+def database_url(tmp_path, monkeypatch):
+    """Keep the request and its seed data in the same disposable database."""
+    url = f"sqlite+aiosqlite:///{(tmp_path / 'eda.db').as_posix()}"
+    monkeypatch.setattr(get_settings(), "DATABASE_URL", url)
+    return url
 
 
 @pytest.fixture
-async def db_session():
-    async with TestingSessionLocal() as session:
-        yield session
+async def db_session(database_url):
+    """Close the test connection before pytest cleans up its temporary directory."""
+    engine = create_async_engine(database_url)
+    try:
+        async with async_sessionmaker(engine, expire_on_commit=False)() as session:
+            yield session
+    finally:
+        await engine.dispose()
 
 
 @pytest.fixture
-def client():
+def client(database_url):
+    """Start the application after configuring the isolated database."""
     with TestClient(app, base_url="http://localhost") as c:
         yield c
 
 
 @pytest.mark.asyncio
-async def test_trigger_analysis_creates_report(client, db_session):
-    # 1. Create a dummy data source
-    # We need to use a unique source_id to avoid conflicts if DB is persistent
-    import uuid
-    from pathlib import Path
-
+async def test_trigger_analysis_creates_report(client, db_session, tmp_path):
+    """A submitted analysis creates a report attached to its input dataset."""
     unique_id = str(uuid.uuid4())
-
-    # Create a dummy CSV file in temp
-    temp_dir = "temp"
-    Path(temp_dir).mkdir(parents=True, exist_ok=True)
-    file_path = str((Path(temp_dir) / f"test_eda_{unique_id}.csv").resolve())
-    with open(file_path, "w") as f:
-        f.write("col1,col2\n1,2\n3,4")
+    file_path = tmp_path / "input.csv"
+    file_path.write_text("col1,col2\n1,2\n3,4", encoding="utf-8")
 
     ds = DataSource(
         name="Test Dataset",
@@ -52,7 +52,7 @@ async def test_trigger_analysis_creates_report(client, db_session):
             "size_bytes": 100,
             "rows": 10,
             "columns": 2,
-            "file_path": file_path,
+            "file_path": str(file_path),
         },
     )
     db_session.add(ds)

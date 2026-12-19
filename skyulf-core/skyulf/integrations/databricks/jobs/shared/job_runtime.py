@@ -21,14 +21,15 @@ from ...lifecycle.workflow import (
 )
 from ...observability.monitoring.monitoring_registration import (
     monitoring_destination,
-    publish_monitoring_request,
     register_scoring_monitor,
     validate_monitoring_settings,
 )
 from ...projects.workflow_config import validate_deployed_contract, validate_workflow_config
-from ..serving_handoff import active_serving_settings, publish_serving_handoff
+from ...projects.yaml_config import WorkflowFiles
+from ..serving_handoff import active_serving_settings, serving_task_values
 from .job_output import render_bundle_output, render_lifecycle_output
 from .notebook_diagnostics import result_summary
+from .task_values import publish_task_values
 
 OPERATOR_FIELDS = {
     "candidate_version",
@@ -228,11 +229,45 @@ def _role_action(task_role: str, parameters: dict[str, str]) -> str:
     return action
 
 
-def read_notebook_config(values: dict[str, str]) -> dict[str, Any]:
+def read_notebook_config(
+    values: dict[str, str], *, files: WorkflowFiles | None = None
+) -> dict[str, Any]:
     """Load and bind the project once at the notebook's configuration boundary."""
     from ...projects.yaml_config import read_workflow_config  # noqa: PLC0415
 
-    config = read_workflow_config(values["config_path"])
+    config = read_workflow_config(files or values["config_path"])
+    if (
+        files
+        and files.shared
+        and files.training
+        and config.get("training_layout") == "multi_target"
+    ):
+        return _bind_branch_defaults(config, files.training, values)
+    return _bind_notebook_config(config, values)
+
+
+def _bind_branch_defaults(config: dict, training: dict, values: dict[str, str]) -> dict:
+    """Validate model-owned bindings before project code runs, keeping only shared fields."""
+    models = training["models"].values()
+    # Older projects can declare these required constants on every branch.
+    for key, value in (("config_version", 1), ("promotion_policy", "manual_approval")):
+        if key not in config and all(entry.get(key) == value for entry in models):
+            config[key] = value
+    missing = set(workflow_table_fields(config)) - config.keys()
+    if not missing:
+        return _bind_notebook_config(config, values)
+    tables = set()
+    for entry in models:
+        bindings = {key: entry[key] for key in missing & entry.keys()}
+        bound = _bind_notebook_config({**config, **bindings}, values)
+        tables.add(bound["training_table"])
+    if len(tables) != 1:
+        raise ValueError("Training branches must share the exact table, version and record keys.")
+    return {**{key: bound[key] for key in config}, "training_table": tables.pop()}
+
+
+def _bind_notebook_config(config: dict, values: dict[str, str]) -> dict:
+    """Enforce deployed bindings and contract versions for one workflow."""
     required = workflow_table_fields(config)
     if not isinstance(config, dict) or any(
         not isinstance(config.get(key), str) for key in required
@@ -268,9 +303,15 @@ def notebook_output(
     display_html: Callable[[str], Any] | None,
     exit_notebook: bool,
     explanation_tracking_uri: str | None = None,
+    task_values: dict[str, Any] | None = None,
+    serving_handoff: tuple[dict | None, dict[str, str]] | None = None,
 ) -> str:
-    """Publish readable and machine output without retrying completed side effects."""
+    """Validate the machine result before releasing task values or a serving handoff."""
     output = json.dumps(payload, default=str, allow_nan=False)
+    values = task_values or {}
+    if serving_handoff is not None:
+        values = values | serving_task_values(*serving_handoff)
+    publish_task_values(dbutils, values)
     if display_html is not None:
         try:
             display_html(render(payload))
@@ -486,28 +527,30 @@ def run_lifecycle_notebook(
         task_states=task_states,
         **options,
     )
-    dbutils.jobs.taskValues.set(
-        key="reference_json", value=json.dumps(outcome.reference, sort_keys=True)
-    )
+    task_values: dict[str, Any] = {
+        "reference_json": json.dumps(outcome.reference, sort_keys=True, allow_nan=False)
+    }
+    serving_handoff = None
     if phase == "initialize":
-        dbutils.jobs.taskValues.set(key="tracking_uri", value=options["tracking_uri"])
-        dbutils.jobs.taskValues.set(
-            key="training_requested", value=outcome.output["training_requested"]
-        )
+        task_values["tracking_uri"] = options["tracking_uri"]
+        task_values["training_requested"] = outcome.output["training_requested"]
     if phase == "complete":
-        dbutils.jobs.taskValues.set(key="score_requested", value=outcome.output["score_requested"])
+        task_values["score_requested"] = outcome.output["score_requested"]
         completed = outcome.output["result"]
-        publish_serving_handoff(dbutils, completed.get("alias_change", completed), values)
+        serving_handoff = (completed.get("alias_change", completed), values)
     render = _lifecycle_notebook_renderer(
         phase,
         outcome,
         options["tracking_uri"],
         separate_shap,
         workspace_host=values.get("workspace_host", ""),
+        bundle_target=values.get("bundle_target", ""),
     )
     return notebook_output(
         outcome.output,
         dbutils,
+        task_values=task_values,
+        serving_handoff=serving_handoff,
         render=render,
         display_html=display_html,
         exit_notebook=exit_notebook,
@@ -522,7 +565,13 @@ def run_lifecycle_notebook(
 
 
 def _lifecycle_notebook_renderer(
-    phase: str, outcome: Any, tracking_uri: str, separate_shap: bool, *, workspace_host: str = ""
+    phase: str,
+    outcome: Any,
+    tracking_uri: str,
+    separate_shap: bool,
+    *,
+    workspace_host: str = "",
+    bundle_target: str = "",
 ) -> Callable:
     """Keep training settings visible when SHAP is displayed by a separate task."""
     if phase == "complete":
@@ -536,6 +585,7 @@ def _lifecycle_notebook_renderer(
                 tracking_uri=tracking_uri,
                 run_id=outcome.reference.get("run_id", ""),
                 workspace_host=workspace_host,
+                bundle_target=bundle_target,
                 render=render_bundle_output,
             )
         return render_bundle_output
@@ -597,7 +647,6 @@ def run_score_notebook(
         registration = register_scoring_monitor(spark, config, values, payload)
         if registration is not None:
             payload["monitoring"] = registration
-            publish_monitoring_request(dbutils, payload)
         return payload
 
     return notebook_output(
@@ -638,10 +687,10 @@ def _run_legacy_lifecycle_notebook(
             artifact_path=Path(directory) / "artifact",
         )
     payload = asdict(outcome)
-    dbutils.jobs.taskValues.set(key="score_requested", value=outcome.score_requested)
     return notebook_output(
         payload,
         dbutils,
+        task_values={"score_requested": outcome.score_requested},
         render=render_bundle_output,
         display_html=display_html,
         exit_notebook=exit_notebook,

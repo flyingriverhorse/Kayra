@@ -213,8 +213,9 @@ class PhaseStore:
             "predecessor": predecessor,
             "output": output,
         }
+        reference = self.reference(receipt)
         self.log(f"lifecycle/{phase}.json", receipt)
         self.client.set_tag(
-            self.run_id, f"skyulf.lifecycle.{phase}.receipt", evidence_digest(receipt)
+            self.run_id, f"skyulf.lifecycle.{phase}.receipt", reference["receipt_sha256"]
         )
-        return LifecyclePhaseResult(self.reference(receipt), output)
+        return LifecyclePhaseResult(reference, output)

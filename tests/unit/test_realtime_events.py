@@ -7,11 +7,23 @@ payloads carry aggregate scalars only (the channel is a global
 unauthenticated broadcast), and numpy scores serialize cleanly.
 """
 
+import json
+
 import numpy as np
-import orjson
 import pytest
 
 from backend.realtime.events import JobEvent
+from backend.realtime.manager import _wrap_payload
+
+
+def test_job_envelope_preserves_unicode_and_omits_unset_fields():
+    """The socket envelope must contain the event object, without double encoding."""
+    event = JobEvent(event="trial", job_id="ölçüm", trial_score=0.25)
+    wrapped = _wrap_payload(event.model_dump_json(exclude_none=True))
+    assert json.loads(wrapped) == {
+        "channel": "jobs",
+        "data": {"event": "trial", "job_id": "ölçüm", "trial_score": 0.25},
+    }
 
 
 def test_trial_event_validates():
@@ -61,9 +73,8 @@ def test_numpy_score_coerces_to_native_float():
         trial_metric="accuracy",
     )
     assert type(event.trial_score) is float
-    # orjson rejects numpy scalars outright — this must serialize.
-    payload = orjson.dumps(event.model_dump(exclude_none=True))
-    assert orjson.loads(payload)["trial_score"] == 0.91
+    payload = event.model_dump_json(exclude_none=True)
+    assert json.loads(payload)["trial_score"] == 0.91
 
 
 def test_iteration_event_validates():
@@ -114,5 +125,5 @@ def test_iteration_numpy_score_coerces_to_native_float():
         iteration_score=np.float32(0.31),
     )
     assert type(event.iteration_score) is float
-    payload = orjson.dumps(event.model_dump(exclude_none=True))
-    assert orjson.loads(payload)["iteration_score"] == pytest.approx(0.31)
+    payload = event.model_dump_json(exclude_none=True)
+    assert json.loads(payload)["iteration_score"] == pytest.approx(0.31)

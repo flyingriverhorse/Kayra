@@ -45,7 +45,7 @@ setup(
         "spark": ["pyspark>=4.0.3,<4.1.0", "pandas>=2.0.0,<3.0.0"],
         # Local Delta harness only; Databricks Runtime supplies its own Delta engine.
         "delta": ["delta-spark>=4.0.0,<4.1.0", "pyspark>=4.0.3,<4.1.0"],
-        "mlflow": ["mlflow>=3.10,<4.0", "Mako>=1.4.2", "Werkzeug>=3.1.9", "PyYAML>=6.0.3,<7"],
+        "mlflow": ["mlflow>=3.18,<4.0", "Mako>=1.4.2", "Werkzeug>=3.1.9", "PyYAML>=6.0.3,<7"],
         # Optional UC lookups; 0.11 introduced support for the MLflow 3 runtime.
         "feature-store": ["databricks-feature-engineering>=0.18.1,<1.0"],
         "dev": [
@@ -106,7 +106,7 @@ setup(
             "sentence-transformers>=6.0.0,<7.0.0",
             "fsspec>=2026.6.0",
             "shap>=0.46.0,<1.0.0",
-            "mlflow>=3.10,<4.0",
+            "mlflow>=3.18,<4.0",
             "PyYAML>=6.0.3,<7",
             "Werkzeug>=3.1.9",
         ],

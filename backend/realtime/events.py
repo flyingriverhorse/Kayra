@@ -11,7 +11,6 @@ import os
 import threading
 from typing import Any, Literal
 
-import orjson
 from pydantic import BaseModel
 
 from backend.config import get_settings
@@ -111,7 +110,7 @@ def publish_job_event(event: JobEvent) -> None:
     crash the actual job execution. Worst case the frontend falls back
     to its polling safety net.
     """
-    payload = orjson.dumps(event.model_dump(exclude_none=True)).decode()
+    payload = event.model_dump_json(exclude_none=True)
     settings = get_settings()
     if not settings.USE_CELERY:
         # Lazy import avoids a hard cycle (manager imports events).

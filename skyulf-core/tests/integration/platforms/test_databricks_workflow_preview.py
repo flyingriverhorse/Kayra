@@ -1,6 +1,8 @@
 """Offline setup explains the actual Core pipeline without contacting Databricks."""
 
+import runpy
 from copy import deepcopy
+from unittest.mock import patch
 
 import pytest
 
@@ -8,6 +10,54 @@ from skyulf.integrations.databricks.projects.workflow_config import (
     preview_summary,
     preview_workflow_config,
 )
+
+
+@pytest.mark.parametrize("preview", [preview_summary, preview_workflow_config])
+@pytest.mark.parametrize("action", ["train", "score", "approve"])
+def test_preview_validates_each_required_action_once(workflow_config, preview, action):
+    """Reuse the training preflight while checking readiness for saved-model actions."""
+    from skyulf.integrations.databricks.projects import workflow_config as workflow
+
+    with patch.object(
+        workflow, "validate_workflow_config", wraps=workflow.validate_workflow_config
+    ) as validate:
+        report = preview(workflow_config, action=action)
+
+    assert "configured (source data and permissions not checked)" in report
+    expected = ["train"] if action == "train" else [action, "train"]
+    assert [call.kwargs["action"] for call in validate.call_args_list] == expected
+
+
+@pytest.mark.parametrize("action", ["train", "score", "approve"])
+def test_combined_preview_reuses_validation_without_changing_text(workflow_config, action):
+    """The CLI must validate each contract once even when it prints both sections."""
+    from skyulf.integrations.databricks.projects import workflow_config as workflow
+
+    expected = (
+        preview_summary(workflow_config, action=action),
+        preview_workflow_config(workflow_config, action=action),
+    )
+    with patch.object(
+        workflow, "validate_workflow_config", wraps=workflow.validate_workflow_config
+    ) as validate:
+        sections = workflow.preview_sections(workflow_config, action=action)
+    assert sections == expected
+    actions = ["train"] if action == "train" else [action, "train"]
+    assert [call.kwargs["action"] for call in validate.call_args_list] == actions
+
+
+def test_generated_preview_supports_pinned_core(tmp_path, monkeypatch, workflow_config):
+    """Projects installed with Core 0.9.7 must still show both preview sections."""
+    from test_databricks_bundle_generation import _generate_project
+
+    from skyulf.integrations.databricks.projects import workflow_config as workflow
+
+    project = _generate_project(tmp_path)
+    monkeypatch.delattr(workflow, "preview_sections")
+    tool = runpy.run_path(str(project / "src/tools/preview.py"))
+    assert tool["_preview"](workflow_config, "score") == "\n\n".join(
+        (preview_summary(workflow_config), preview_workflow_config(workflow_config))
+    )
 
 
 def test_preview_preserves_step_order_and_separates_cv_from_holdout(workflow_config):

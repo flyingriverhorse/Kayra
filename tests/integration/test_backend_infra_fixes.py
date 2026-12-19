@@ -28,6 +28,15 @@ def client():
         yield c
 
 
+@pytest.mark.parametrize("path", ["/", "/registry", "/deployments", "/slow-nodes"])
+def test_spa_html_requires_revalidation(client, path):
+    """A fresh navigation must pick up the current build's hashed route modules."""
+    response = client.get(path)
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+    assert response.headers.get("cache-control") == "no-cache"
+
+
 # ── Rate limiting default ────────────────────────────────────────────────
 
 

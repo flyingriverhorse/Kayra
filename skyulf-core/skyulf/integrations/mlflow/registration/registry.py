@@ -189,6 +189,31 @@ def downloaded_registered_payload(
     matching MLflow downloads: model-set artifacts retain these paths for later
     scoring. Pyfunc and Spark callers continue downloading the complete package.
     """
+    with _download_package(mlflow, client, resolved, tracking_uri, key) as (local, model):
+        if "skyulf_feature_store" in (model.metadata or {}):
+            from ..models.feature_model import feature_package_models  # noqa: PLC0415
+
+            model, _, _ = feature_package_models(local)
+            _payload_metadata(model, key, resolved.digest)
+        yield local, model
+
+
+@contextmanager
+def downloaded_model_set_path(
+    mlflow: Any, client: Any, resolved: ResolvedModel, tracking_uri: str | None
+) -> Iterator[tuple[Path, str | None]]:
+    """Resolve the checked set directory and its binding for one manifest or model read."""
+    with _download_package(mlflow, client, resolved, tracking_uri, "model_set") as (local, model):
+        path, raw, binding = unwrap_feature_package(local, model)
+        _payload_metadata(raw, "model_set", resolved.digest)
+        yield packaged_artifact_path(path, raw.flavors, "model_set"), binding
+
+
+@contextmanager
+def _download_package(
+    mlflow: Any, client: Any, resolved: ResolvedModel, tracking_uri: str | None, key: str
+) -> Iterator[tuple[Path, Any]]:
+    """Pin the transfer. The caller must validate the downloaded envelope before use."""
     root = Path(tempfile.mkdtemp(prefix="skyulf-registry-payload-")).resolve()
     try:
         package_uri, model = _registered_metadata(
@@ -199,11 +224,7 @@ def downloaded_registered_payload(
             local = _download_registered_entry(
                 mlflow, client, (resolved.name, resolved.version), tracking_uri, package_uri, root
             )
-            from ..models.feature_model import feature_package_models  # noqa: PLC0415
-
-            outer, _, _ = feature_package_models(local)
-            _payload_metadata(outer, key, resolved.digest)
-            yield local, outer
+            yield local, model
             return
         _download_payload_directory(
             mlflow, client, resolved, tracking_uri, package_uri, root, model, key
@@ -307,13 +328,22 @@ def load_registered_pipeline(
         raise ValueError("resolved must include the Skyulf local pipeline digest.")
     mlflow = require_mlflow()
     client = make_registry_client(mlflow, tracking_uri, registry_uri)
-    with downloaded_registered_payload(
-        mlflow, client, resolved, tracking_uri, "local_pipeline"
-    ) as (
-        local_path,
+    with downloaded_registered_pipeline(mlflow, client, resolved, tracking_uri) as (_, _, artifact):
+        return artifact
+
+
+@contextmanager
+def downloaded_registered_pipeline(
+    mlflow: Any, client: Any, resolved: ResolvedModel, tracking_uri: str | None
+) -> Iterator[tuple[Path, Any, "FittedPipelineArtifact"]]:
+    """Load once inside the cleanup boundary shared by scoring and component packaging."""
+    if not isinstance(resolved.digest, str):
+        raise ValueError("Component needs a resolved digest.")
+    with _download_package(mlflow, client, resolved, tracking_uri, "local_pipeline") as (
+        path,
         model,
     ):
-        return load_local_package(local_path, model, resolved.digest)
+        yield path, model, load_local_package(path, model, resolved.digest)
 
 
 def load_run_pipeline(
@@ -339,6 +369,10 @@ def load_local_package(local_path: Path, model: Any, digest: str) -> "FittedPipe
     """Validate shared run and registry metadata, contained paths and fitted identity."""
     metadata = _payload_metadata(model, "local_pipeline", digest)
     local_path, model, feature_lookup_json = unwrap_feature_package(local_path, model)
+    if feature_lookup_json is not None:
+        # The envelope checks raw/outer equality. Pin the actual bytes' identity
+        # independently of the metadata fetched before the full download.
+        metadata = _payload_metadata(model, "local_pipeline", digest)
     artifact_path = packaged_artifact_path(Path(local_path), model.flavors, "local_pipeline")
     from ....inference.fitted_pipeline import (  # noqa: PLC0415 - lazy pickle dependency
         load_pipeline,

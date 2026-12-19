@@ -29,7 +29,7 @@ from skyulf.integrations.databricks.serving.contracts import (  # noqa: E402
 
 
 @pytest.fixture
-def delivery(monkeypatch):
+def delivery(monkeypatch, tmp_path):
     """Retain the real job, parity and enrollment logic with only cloud boundaries replaced."""
     settings = {
         "enabled": True,
@@ -50,7 +50,7 @@ def delivery(monkeypatch):
     }
     events, inventory = [], {}
 
-    def prepare(spec, **kwargs):
+    def prepare(spec, *args):
         """Return the inspected shape while the tests control registry I/O."""
         return PinnedEndpointPlan(
             spec, {}, ("value",), (("value", "float64"),), (("prediction", "float64"),)
@@ -60,7 +60,8 @@ def delivery(monkeypatch):
         metadata=SimpleNamespace(metadata={"skyulf_artifact_kind": "local_pipeline"}),
         predict=lambda frame: pd.DataFrame({"prediction": frame["value"] * 2}),
     )
-    monkeypatch.setattr(job, "prepare_pinned_endpoint", prepare)
+    monkeypatch.setattr(job, "download_pinned_package", Mock(return_value=(Mock(), tmp_path)))
+    monkeypatch.setattr(job, "inspect_pinned_package", prepare)
     monkeypatch.setattr(job, "_load_pyfunc", lambda *args: model)
     monkeypatch.setattr(job, "request_record_keys", lambda *args: ())
     monkeypatch.setattr(job, "sample_serving_rows", lambda *args, **kwargs: [{"value": 2.0}])
@@ -98,7 +99,9 @@ def delivery(monkeypatch):
     monkeypatch.setattr(serving_registration, "enroll_monitor", enroll)
     monkeypatch.setattr(monitoring_store, "enroll_monitor", enroll)
     monkeypatch.setattr(
-        monitoring_store, "load_enrolled_models", lambda *args: list(inventory.values())
+        monitoring_store,
+        "load_project_monitors",
+        lambda *args: [MonitorConfig.from_dict(item) for item in inventory.values()],
     )
     registry = Mock()
     registry.get_model_version_by_alias.return_value.version = "2"
@@ -167,7 +170,7 @@ def test_target_monitoring_disabled_skips_all_monitor_work(delivery, monkeypatch
         (reference_mutations, "notebook_reference_holder"),
         (reference_mutations, "prepare_reference_mutations"),
         (serving_registration, "enroll_serving_configs"),
-        (monitoring_store, "load_enrolled_models"),
+        (monitoring_store, "load_project_monitors"),
     ):
         monkeypatch.setattr(module, name, blocked)
     result = _run(delivery, monitoring_values=values)
@@ -449,7 +452,9 @@ def saved_set(tmp_path, monkeypatch, delivery):
         """Substitute the download only; manifest parsing and digest checks remain real."""
         yield package_path, package
 
-    monkeypatch.setattr(model_set, "downloaded_registered_payload", downloaded)
+    monkeypatch.setattr(
+        "skyulf.integrations.mlflow.registration.registry._download_package", downloaded
+    )
     return SimpleNamespace(artifact=artifact, package=package, path=package_path, resolve=resolve)
 
 
@@ -510,7 +515,7 @@ def test_model_set_enrolls_pinned_components_and_parent_identity(delivery, saved
 def test_model_set_enrolls_with_a_record_key_label_table(delivery, saved_set, monkeypatch):
     """A silver table with the set's record keys replaces the request-outcomes table."""
 
-    def prepare(spec, **kwargs):
+    def prepare(spec, *args):
         """Expose the model set's record keys as the real endpoint plan does."""
         return PinnedEndpointPlan(
             spec,
@@ -521,7 +526,7 @@ def test_model_set_enrolls_with_a_record_key_label_table(delivery, saved_set, mo
             record_key_columns=("record_id",),
         )
 
-    monkeypatch.setattr(job, "prepare_pinned_endpoint", prepare)
+    monkeypatch.setattr(job, "inspect_pinned_package", prepare)
     delivery.values.update(
         monitoring_label_table="main.silver.records",
         monitoring_result_available_at_column="month",
@@ -693,5 +698,5 @@ def test_reference_preparation_keeps_served_registry_selection(
     with pytest.raises(RuntimeError, match="reference registry reached"):
         _run(delivery, monitoring_values=delivery.values)
     assert loader.call_count == 1
-    assert loader.call_args.kwargs == expected
+    assert loader.call_args.kwargs == expected | {"include_model_metadata": False}
     assert delivery.inventory == {}

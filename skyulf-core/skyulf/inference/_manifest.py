@@ -4,6 +4,8 @@ import hashlib
 import json
 import math
 import platform
+import re
+import warnings
 from importlib.metadata import version
 from typing import Literal
 
@@ -188,21 +190,38 @@ def runtime_requirements() -> tuple[tuple[str, str], ...]:
     return (("python", platform.python_version()), *((name, version(name)) for name in _PACKAGES))
 
 
+def runtime_mismatch(name: str, expected: str, actual: str) -> str | None:
+    """Keep estimator pins exact and allow stable frame-library patch changes."""
+    if actual == expected or (
+        name == "python" and actual.split(".")[:2] == expected.split(".")[:2]
+    ):
+        return None
+    message = f"runtime mismatch for {name}: requires {expected}, found {actual}."
+    if name in {"pandas", "polars"} and _same_stable_minor(expected, actual):
+        warnings.warn(f"Accepting patch-level {message}", UserWarning, stacklevel=3)
+        return None
+    return message
+
+
+def _same_stable_minor(expected: str, actual: str) -> bool:
+    """Admit only plain release triples, never pre-release, dev or local builds."""
+    release = r"[0-9]+\.[0-9]+\.[0-9]+"
+    return (
+        re.fullmatch(release, expected) is not None
+        and re.fullmatch(release, actual) is not None
+        and expected.rsplit(".", 1)[0] == actual.rsplit(".", 1)[0]
+    )
+
+
 def check_runtime(manifest: BundleManifest) -> None:
     """Require compatible Python and exact estimator dependency versions for pickle loading."""
     current = dict(runtime_requirements())
     for name, expected in manifest.requirements:
         actual = current[name]
-        if name == "python":
-            compatible = actual.split(".")[:2] == expected.split(".")[:2]
-        elif name in {"skyulf-core", "scikit-learn", "numpy", "scipy"}:
-            compatible = actual == expected
-        else:
+        if name not in {"python", "skyulf-core", "scikit-learn", "numpy", "scipy"}:
             continue
-        if not compatible:
-            raise ValueError(
-                f"Bundle runtime mismatch for {name}: requires {expected}, found {actual}."
-            )
+        if mismatch := runtime_mismatch(name, expected, actual):
+            raise ValueError(f"Bundle {mismatch}")
 
 
 def semantic_digest(manifest: BundleManifest) -> str:

@@ -1,7 +1,7 @@
 """Spark inference with native or worker-local portable Python preprocessing."""
 
 import importlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
 import pandas as pd
@@ -19,7 +19,14 @@ from ..preprocessing._spark import (
 from ..preprocessing.pipeline import FeatureEngineer
 from ._manifest import BundleManifest, check_runtime, checksum
 from ._model import load_model
-from .bundle import InferenceBundle, _predict_features, _validate_frame, validate_bundle_contract
+from ._spark_prediction import score_chunks, spark_output_type
+from .bundle import (
+    InferenceBundle,
+    _predict_features,
+    _validate_frame,
+    _validated_engineer,
+    validate_bundle_contract,
+)
 
 
 def predict_spark(
@@ -51,7 +58,11 @@ def predict_spark(
     Estimator pickle payloads must come from a trusted producer.
     """
     _validate_execution(frame_spec, options, mode)
-    validate_bundle_contract(bundle, options)
+    if mode == "python_pipeline":
+        python_engineer = _validated_engineer(bundle, options)
+    else:
+        validate_bundle_contract(bundle, options)
+        python_engineer = None
     manifest = bundle.manifest
     if manifest.input_stage != "raw":
         raise ValueError(f"{mode} currently requires a raw input_stage bundle.")
@@ -62,8 +73,10 @@ def predict_spark(
         )
     _validate_names_and_keys(native, manifest, frame_spec)
     selected = _select_input(native, manifest, frame_spec, mode)
-    if mode == "python_pipeline":
-        return _predict_python_pipeline(native, selected, bundle, frame_spec, options)
+    if python_engineer is not None:
+        return _predict_python_pipeline(
+            native, selected, bundle, frame_spec, options, python_engineer
+        )
     return _predict_native_features(native, selected, bundle, frame_spec, options)
 
 
@@ -105,23 +118,20 @@ def _predict_python_pipeline(
     bundle: InferenceBundle,
     frame_spec: FrameSpec,
     options: ExecutionOptions,
+    engineer: FeatureEngineer,
 ) -> Any:
     """Validate worker-local FE and key transport before distributing frozen payloads."""
     manifest = bundle.manifest
-    _validate_python_input_transport(native, manifest)
-    engineer = FeatureEngineer.from_state(
-        bundle.feature_state,
-        execution_options=ExecutionOptions("pandas", state_max_bytes=options.state_max_bytes),
-    )
+    fields = {field.name: field for field in native.schema.fields}
+    _validate_arrow_transport((fields[col.name] for col in manifest.input_schema), "input")
     _validate_python_pipeline(engineer)
     _validate_keys(native, frame_spec)
-    worker = _python_pipeline_prediction_iterator(
-        bundle.feature_state,
+    worker = _prediction_iterator(
         bundle.model_payload,
         manifest,
         frame_spec.record_key_columns,
         options.python_batch_rows,
-        options.state_max_bytes,
+        preprocessing=(bundle.feature_state, options.state_max_bytes),
     )
     return selected.mapInPandas(worker, schema=_prediction_schema(native, manifest, frame_spec))
 
@@ -165,24 +175,10 @@ def _prediction_schema(native: Any, manifest: BundleManifest, spec: FrameSpec) -
     return types.StructType(
         [native.schema[key] for key in spec.record_key_columns]
         + [
-            types.StructField(column.name, _spark_output_type(types, column.dtype), True)
+            types.StructField(column.name, spark_output_type(types, column.dtype), True)
             for column in manifest.output_schema
         ]
     )
-
-
-def _spark_output_type(types: Any, dtype: str) -> Any:
-    """Map the manifest's primitive prediction dtype to an explicit Spark type."""
-    mapping = {
-        "bool": types.BooleanType,
-        "float64": types.DoubleType,
-        "int64": types.LongType,
-        "string": types.StringType,
-    }
-    try:
-        return mapping[dtype]()
-    except KeyError as error:
-        raise ValueError(f"Unsupported Spark prediction dtype {dtype!r}.") from error
 
 
 def _validate_python_pipeline(engineer: FeatureEngineer) -> None:
@@ -210,81 +206,28 @@ def _validate_python_pipeline(engineer: FeatureEngineer) -> None:
             )
 
 
-def _validate_python_input_transport(native: Any, manifest: BundleManifest) -> None:
-    """Reject nullable integral inputs before Arrow can widen them in Python workers."""
-    integral = {"byte", "short", "integer", "long", "boolean"}
-    fields = {field.name: field for field in native.schema.fields}
-    for column in manifest.input_schema:
-        field = fields[column.name]
-        if field.nullable and field.dataType.typeName() in integral:
-            raise UnsupportedExecutionError(
-                "inference",
-                "predict",
-                "spark",
-                f"Nullable model input {field.name!r} risks Arrow dtype conversion. "
-                "Use a nonnullable Spark schema, or normalize to floats before training.",
-            )
-
-
-def _python_pipeline_prediction_iterator(
-    feature_state: bytes,
-    payload: bytes,
-    manifest: BundleManifest,
-    record_key_columns: tuple[str, ...],
-    batch_rows: int,
-    state_max_bytes: int,
-) -> Callable[[Iterator[pd.DataFrame]], Iterator[pd.DataFrame]]:
-    """Restore portable pandas FE once, then apply it to each Arrow batch before prediction."""
-
-    def predict_batches(batches: Iterator[pd.DataFrame]) -> Iterator[pd.DataFrame]:
-        """Run frozen local FE and one loaded estimator across worker batches."""
-        check_runtime(manifest)
-        if checksum(feature_state) != manifest.fe_sha256:
-            raise ValueError("Bundle feature state checksum mismatch on worker.")
-        if checksum(payload) != manifest.model_sha256:
-            raise ValueError("Bundle payload checksum mismatch on worker.")
-        engineer = FeatureEngineer.from_state(
-            feature_state,
-            execution_options=ExecutionOptions("pandas", state_max_bytes=state_max_bytes),
-        )
-        _validate_python_pipeline(engineer)
-        model = load_model(payload, manifest)
-        raw_columns = [column.name for column in manifest.input_schema]
-        for batch in batches:
-            if batch.empty:
-                continue
-            source = batch.loc[:, [*record_key_columns, *raw_columns]]
-            transformed = engineer.transform(source, preserve_rows=True)
-            features = transformed.loc[:, list(manifest.feature_order)]
-            _validate_frame(features, manifest.feature_schema, "worker model features")
-            for offset in range(0, len(features), batch_rows):
-                chunk = features.iloc[offset : offset + batch_rows]
-                keys = source.iloc[offset : offset + batch_rows].loc[:, list(record_key_columns)]
-                predictions = _predict_features(chunk, model, manifest, chunk.index)
-                yield pd.concat(
-                    [keys.reset_index(drop=True), predictions.reset_index(drop=True)], axis=1
-                )
-
-    return predict_batches
-
-
 def _model_features(frame: Any, manifest: BundleManifest) -> Any:
     """Check native output positions and dtypes using only the lazy Spark schema."""
     features = frame.select(
         *[_column(frame, name) for name in frame.columns if name in manifest.feature_order]
     )
     _validate_frame(features, manifest.feature_schema, "model features")
+    _validate_arrow_transport(features.schema.fields, "feature")
+    return features
+
+
+def _validate_arrow_transport(fields: Iterable[Any], role: str) -> None:
+    """Reject nullable integral model columns before Arrow can widen their values."""
     integral = {"byte", "short", "integer", "long", "boolean"}
-    for field in features.schema.fields:
+    for field in fields:
         if field.nullable and field.dataType.typeName() in integral:
             raise UnsupportedExecutionError(
                 "inference",
                 "predict",
                 "spark",
-                f"Nullable model feature {field.name!r} risks Arrow dtype conversion. "
+                f"Nullable model {role} {field.name!r} risks Arrow dtype conversion. "
                 "Use a nonnullable Spark schema, or normalize to floats before training.",
             )
-    return features
 
 
 def _validate_names_and_keys(frame: Any, manifest: BundleManifest, spec: FrameSpec) -> None:
@@ -325,23 +268,62 @@ def _validate_key_types(frame: Any, spec: FrameSpec) -> None:
             )
 
 
+def _validate_worker_payload(
+    payload: bytes, manifest: BundleManifest, preprocessing: tuple[bytes, int] | None
+) -> None:
+    """Verify every transported payload before restoring state on an executor."""
+    check_runtime(manifest)
+    if preprocessing is not None and checksum(preprocessing[0]) != manifest.fe_sha256:
+        raise ValueError("Bundle feature state checksum mismatch on worker.")
+    if checksum(payload) != manifest.model_sha256:
+        raise ValueError("Bundle payload checksum mismatch on worker.")
+
+
 def _prediction_iterator(
-    payload: bytes, manifest: BundleManifest, record_key_columns: tuple[str, ...], batch_rows: int
+    payload: bytes,
+    manifest: BundleManifest,
+    record_key_columns: tuple[str, ...],
+    batch_rows: int,
+    *,
+    preprocessing: tuple[bytes, int] | None = None,
 ) -> Callable[[Iterator[pd.DataFrame]], Iterator[pd.DataFrame]]:
-    """Capture only frozen metadata and bytes, never a Spark session or dataframe."""
+    """Capture only immutable metadata and payloads, never a Spark session or frame."""
 
     def predict_batches(batches: Iterator[pd.DataFrame]) -> Iterator[pd.DataFrame]:
-        """Validate the worker runtime once and reuse one estimator across bounded chunks."""
-        check_runtime(manifest)
-        if checksum(payload) != manifest.model_sha256:
-            raise ValueError("Bundle payload checksum mismatch on worker.")
+        """Restore the estimator and any portable FE once per worker iterator."""
+        _validate_worker_payload(payload, manifest, preprocessing)
+        engineer = None
+        if preprocessing is not None:
+            state, limit = preprocessing
+            engineer = FeatureEngineer.from_state(
+                state, execution_options=ExecutionOptions("pandas", state_max_bytes=limit)
+            )
+            _validate_python_pipeline(engineer)
         model = load_model(payload, manifest)
+        keys = list(record_key_columns)
+        raw = [*keys, *(column.name for column in manifest.input_schema)]
+        columns = list(manifest.feature_order)
+
+        def score(chunk: pd.DataFrame) -> pd.DataFrame:
+            """Native features arrive alongside keys, Python features are prevalidated."""
+            if engineer is None:
+                chunk = chunk.loc[:, columns]
+                _validate_frame(chunk, manifest.feature_schema, "worker model features")
+            return _predict_features(chunk, model, manifest, chunk.index)
+
         for batch in batches:
-            for offset in range(0, len(batch), batch_rows):
-                chunk = batch.iloc[offset : offset + batch_rows]
-                features = chunk.loc[:, list(manifest.feature_order)]
+            if batch.empty:
+                continue
+            features = batch
+            if engineer is not None:
+                transformed = engineer.transform(batch.loc[:, raw], preserve_rows=True)
+                features = transformed.loc[:, columns]
                 _validate_frame(features, manifest.feature_schema, "worker model features")
-                predictions = _predict_features(features, model, manifest, chunk.index)
-                yield pd.concat([chunk.loc[:, list(record_key_columns)], predictions], axis=1)
+            for start, predictions in score_chunks(features, score, batch_rows):
+                identifiers = batch.iloc[start : start + batch_rows].loc[:, keys]
+                if engineer is not None:
+                    identifiers = identifiers.reset_index(drop=True)
+                    predictions = predictions.reset_index(drop=True)
+                yield pd.concat([identifiers, predictions], axis=1)
 
     return predict_batches

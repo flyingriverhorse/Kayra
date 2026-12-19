@@ -4,6 +4,7 @@ import json
 import pickle
 from dataclasses import replace
 from typing import Any, cast
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -14,9 +15,28 @@ from sklearn.metrics import accuracy_score
 from skyulf.core.execution import ExecutionOptions
 from skyulf.core.schema import SchemaMismatchError
 from skyulf.data.dataset import SplitDataset
-from skyulf.inference.bundle import build_bundle, load_bundle, predict_local, save_bundle
+from skyulf.inference.bundle import (
+    build_bundle,
+    load_bundle,
+    predict_local,
+    save_bundle,
+    validate_bundle_contract,
+)
 from skyulf.pipeline import SkyulfPipeline
 from skyulf.preprocessing import _feature_state
+from skyulf.preprocessing.pipeline import FeatureEngineer
+
+
+def test_shared_save_api_preserves_portable_bundle(fitted_regression_pipeline, tmp_path):
+    """The common writer must preserve Spark payloads and their frozen decision policy."""
+    from skyulf.inference import save_pipeline
+
+    bundle = build_bundle(fitted_regression_pipeline, input_stage="raw", feature_order=("x", "z"))
+    save_pipeline(bundle, tmp_path / "portable")
+    assert load_bundle(tmp_path / "portable") == bundle
+    with pytest.raises(ValueError, match="threshold"):
+        save_pipeline(bundle, tmp_path / "other", use_tuned_thresholds=True)
+    assert not (tmp_path / "other").exists()
 
 
 @pytest.mark.parametrize("stage", ["raw", "features"])
@@ -34,6 +54,43 @@ def test_round_trip_preserves_predictions(fitted_regression_pipeline, raw_frame,
     assert after.index.tolist() == [17, 4]
     assert restored.semantic_digest == bundle.semantic_digest
     assert restored.probability_columns == ()
+
+
+@pytest.mark.parametrize("stage", ["raw", "features"])
+def test_local_prediction_restores_feature_state_once(fitted_regression_pipeline, raw_frame, stage):
+    """Reuse the validated engineer within a call and revalidate every new batch."""
+    pipeline = fitted_regression_pipeline
+    bundle = build_bundle(pipeline, input_stage=stage, feature_order=("x", "z"))
+    frame = raw_frame if stage == "raw" else pipeline.feature_engineer.transform(raw_frame)
+    options = ExecutionOptions("pandas", python_batch_rows=7)
+    assert validate_bundle_contract(bundle, options) is None
+    for batch in (frame, pl.from_pandas(frame), frame.head(0)):
+        with patch.object(
+            FeatureEngineer, "from_state", wraps=FeatureEngineer.from_state
+        ) as restore:
+            assert len(predict_local(batch, bundle, options=options)) == len(batch)
+            restore.assert_called_once()
+            if stage == "raw":
+                engine = "polars" if isinstance(batch, pl.DataFrame) else "pandas"
+                assert restore.call_args.kwargs["execution_options"] == replace(
+                    options, engine=engine
+                )
+
+
+def test_bundle_reuses_manifest_within_each_disk_operation(fitted_regression_pipeline, tmp_path):
+    """Reuse the checked bytes on save and the schema already parsed on load."""
+    from skyulf.inference import bundle as bundles
+
+    bundle = build_bundle(fitted_regression_pipeline, input_stage="raw", feature_order=("x", "z"))
+    path = tmp_path / "model"
+    with patch.object(bundles, "manifest_bytes", wraps=bundles.manifest_bytes) as encode:
+        save_bundle(bundle, path)
+        assert encode.call_count == 2  # input bytes and normalized size check
+    manifest = type(bundle.manifest)
+    with patch.object(manifest, "model_validate_json", wraps=manifest.model_validate_json) as parse:
+        restored = load_bundle(path)
+        parse.assert_called_once_with((path / "manifest.json").read_bytes())
+    assert restored == bundle
 
 
 def test_polars_apply_and_empty_input(fitted_regression_pipeline, raw_frame):

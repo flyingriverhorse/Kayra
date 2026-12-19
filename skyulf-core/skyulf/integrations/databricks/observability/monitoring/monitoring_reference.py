@@ -36,10 +36,14 @@ def load_monitoring_reference(
     *,
     tracking_uri: str | None,
     registry_uri: str | None,
+    include_model_metadata: bool = True,
 ) -> tuple[Any, Any, Any, dict]:
     """Resolve once, replay the saved split and verify exact training/holdout membership."""
     artifact, spec, filters, evidence = load_monitoring_artifact(
-        config, tracking_uri=tracking_uri, registry_uri=registry_uri
+        config,
+        tracking_uri=tracking_uri,
+        registry_uri=registry_uri,
+        include_model_metadata=include_model_metadata,
     )
     if spec.source_snapshot_json is None:
         raise ValueError(f"Model {config.model_name}: {RETRAIN_MESSAGE}")
@@ -69,7 +73,11 @@ def load_monitoring_reference(
 
 
 def load_monitoring_artifact(
-    config: MonitorConfig, *, tracking_uri: str | None, registry_uri: str | None
+    config: MonitorConfig,
+    *,
+    tracking_uri: str | None,
+    registry_uri: str | None,
+    include_model_metadata: bool = True,
 ) -> tuple[Any, Any, dict, dict]:
     """Load verified model metadata without reading or materializing training populations."""
     resolved = resolve_model(
@@ -104,8 +112,9 @@ def load_monitoring_artifact(
         "dataset_id": spec.dataset_id,
         "training_evidence_sha256": spec.training_evidence_sha256,
         "reference_population": "training_partition_excluding_holdout",
-        "model_metadata": _model_metadata(client, model, artifact, saved, filters),
     }
+    if include_model_metadata:
+        evidence["model_metadata"] = _model_metadata(client, model, artifact, saved, filters)
     return artifact, spec, filters, evidence | parent
 
 

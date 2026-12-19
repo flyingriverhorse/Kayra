@@ -2,11 +2,13 @@
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from ....inference.fitted_pipeline import FittedPipelineArtifact
+from ....inference._spark_prediction import spark_output_type
+from ....inference.fitted_pipeline import FittedPipelineArtifact, FittedPipelineManifest
 from ....inference.model_set import ModelSetArtifact
 from ....inference.model_set_scoring import model_set_output_schema
 from ....inference.pipeline_scoring import scoring_output_schema
@@ -19,7 +21,7 @@ from ...databricks.feature_store.scoring import (
 )
 from ..registration.registry import download_registered_package, validate_registry_options
 from ..shared._client import make_registry_client
-from ..shared._model_metadata import mlflow_dtype, normalized_dtype
+from ..shared._model_metadata import mlflow_dtype, signature_inputs
 from ..shared._nullable_transport import TRANSPORT_KEY, transport_spec
 from ._spark_environment import package_source_root, source_digest
 from ._spark_output import (
@@ -38,6 +40,8 @@ SOURCE_KEY = "skyulf_runtime_source_sha256"
 
 def partition_safety_certificate(
     artifact: FittedPipelineArtifact | ModelSetArtifact,
+    *,
+    on_manifest: Callable[[str, FittedPipelineManifest], None] | None = None,
 ) -> dict[str, Any]:
     """Inspect the loaded payload and detach JSON-compatible certificate evidence."""
     from ....inference.model_set_partition_safety import (  # noqa: PLC0415
@@ -48,7 +52,7 @@ def partition_safety_certificate(
     if isinstance(artifact, FittedPipelineArtifact):
         evidence = asdict(require_partition_safe_pipeline(artifact))
     elif isinstance(artifact, ModelSetArtifact):
-        evidence = require_partition_safe_model_set(artifact)
+        evidence = require_partition_safe_model_set(artifact, on_manifest=on_manifest)
     else:
         raise TypeError("Spark pyfunc requires a loaded local pipeline or model set artifact.")
     return json.loads(json.dumps(evidence, allow_nan=False))
@@ -56,10 +60,12 @@ def partition_safety_certificate(
 
 def optional_partition_certificate(
     artifact: FittedPipelineArtifact | ModelSetArtifact,
+    *,
+    on_manifest: Callable[[str, FittedPipelineManifest], None] | None = None,
 ) -> dict[str, Any] | None:
     """Add inspected evidence to new packages without narrowing existing local logging."""
     try:
-        return partition_safety_certificate(artifact)
+        return partition_safety_certificate(artifact, on_manifest=on_manifest)
     except ValueError:
         return None
 
@@ -83,17 +89,25 @@ def validate_worker_certificate(
         raise ValueError("Spark worker runtime source differs from the packaged source.")
 
 
-def _contract(artifact: FittedPipelineArtifact | ModelSetArtifact) -> tuple[list, tuple]:
-    """Return ordered artifact inputs and every declared prediction output."""
+def artifact_inputs(artifact: FittedPipelineArtifact | ModelSetArtifact) -> list[tuple[str, str]]:
+    """Read the exact fitted input order for both pyfunc and Spark transport."""
     if isinstance(artifact, FittedPipelineArtifact):
-        inputs = list(
+        return list(
             zip(artifact.manifest.input_columns, artifact.manifest.input_dtypes, strict=True)
         )
-        return inputs, scoring_output_schema(artifact)
-    return (
-        [(column.name, column.dtype) for column in artifact.manifest.input_schema],
-        model_set_output_schema(artifact),
-    )
+    return [(column.name, column.dtype) for column in artifact.manifest.input_schema]
+
+
+def artifact_outputs(artifact: FittedPipelineArtifact | ModelSetArtifact) -> tuple:
+    """Use the same ordered outputs on the driver and worker."""
+    if isinstance(artifact, FittedPipelineArtifact):
+        return scoring_output_schema(artifact)
+    return model_set_output_schema(artifact)
+
+
+def _contract(artifact: FittedPipelineArtifact | ModelSetArtifact) -> tuple[list, tuple]:
+    """Return ordered artifact inputs and every declared prediction output."""
+    return artifact_inputs(artifact), artifact_outputs(artifact)
 
 
 def _validate_request(model_uri: str, env_manager: str, keys: tuple[str, ...]) -> None:
@@ -227,35 +241,14 @@ def _validate_signature(signature: Any, inputs: list, outputs: tuple) -> None:
 
 def _expected_inputs(inputs: list) -> list:
     """Resolve exact saved transport and scalar aliases for signature admission."""
-    spec = transport_spec(inputs)
-    encoded = spec["columns"] if spec else {}
-    return [
-        (name, mlflow_dtype("string" if name in encoded else _normalized_dtype(dtype)))
-        for name, dtype in inputs
-    ]
-
-
-def _normalized_dtype(dtype: str) -> str:
-    """Translate pandas scalar aliases into the package's MLflow type vocabulary."""
-    return normalized_dtype(dtype)
+    return [(name, mlflow_dtype(dtype)) for name, dtype in signature_inputs(inputs)]
 
 
 def _spark_type(dtype: str) -> Any:
-    """Map each supported exact scalar dtype without a scalar-double approximation."""
+    """Resolve the pyfunc transport dtype after any nullable conversion."""
     from pyspark.sql import types  # noqa: PLC0415  # ty: ignore[unresolved-import]
 
-    mapping = {
-        "int32": types.IntegerType,
-        "int64": types.LongType,
-        "float32": types.FloatType,
-        "float64": types.DoubleType,
-        "bool": types.BooleanType,
-        "string": types.StringType,
-    }
-    try:
-        return mapping[dtype]()
-    except KeyError as exc:
-        raise ValueError(f"Unsupported Spark pyfunc output dtype: {dtype}.") from exc
+    return spark_output_type(types, dtype, allow_32bit=True)
 
 
 def _quoted(name: str) -> str:
@@ -360,7 +353,8 @@ def predict_spark_pyfunc(
     import mlflow  # noqa: PLC0415  # ty: ignore[unresolved-import]
     from pyspark.sql import types  # noqa: PLC0415  # ty: ignore[unresolved-import]
 
-    result_type = _result_type(types, outputs, _nullable(artifact), keys)
+    nullable = nullable_outputs(artifact)
+    result_type = _result_type(types, outputs, nullable, keys)
     named = _named_inputs(frame, inputs)
     udf = mlflow.pyfunc.spark_udf(
         spark,
@@ -369,7 +363,7 @@ def predict_spark_pyfunc(
         env_manager=env_manager,
         params=udf_params,
     )
-    return _keyed_result(frame, keys, outputs, udf(named), nullable=_nullable(artifact))
+    return _keyed_result(frame, keys, outputs, udf(named), nullable=nullable)
 
 
 def _predict_feature_frame(
@@ -388,7 +382,8 @@ def _predict_feature_frame(
     from pyspark.sql import functions, types  # noqa: PLC0415  # ty: ignore[unresolved-import]
 
     validate_feature_snapshot(spark, artifact)
-    result_type = _result_type(types, outputs, _nullable(artifact), keys)
+    nullable = nullable_outputs(artifact)
+    result_type = _result_type(types, outputs, nullable, keys)
     scored = native_feature_score(
         frame,
         model_uri=model_uri,
@@ -400,9 +395,7 @@ def _predict_feature_frame(
     )
     if scored.schema["prediction"].dataType != result_type:
         raise ValueError("Native feature prediction schema differs from the artifact contract.")
-    result = _keyed_result(
-        scored, keys, outputs, functions.col("prediction"), nullable=_nullable(artifact)
-    )
+    result = _keyed_result(scored, keys, outputs, functions.col("prediction"), nullable=nullable)
     _validate_feature_keys(frame, result, keys)
     validate_feature_snapshot(spark, artifact)
     return result
@@ -419,11 +412,6 @@ def _validate_feature_keys(source: Any, output: Any, keys: tuple[str, ...]) -> N
     unexpected = output_rows.frame.join(source_rows.frame, on=list(keys), how="left_anti")
     if unexpected.limit(1).count():
         raise ValueError("Native feature lookup changed source record keys.")
-
-
-def _nullable(artifact: Any) -> bool:
-    """Saved scoring rules leave predictions and rule outputs null for excluded rows."""
-    return nullable_outputs(artifact)
 
 
 def _result_type(types: Any, outputs: tuple, nullable: bool, keys: tuple[str, ...] = ()) -> Any:

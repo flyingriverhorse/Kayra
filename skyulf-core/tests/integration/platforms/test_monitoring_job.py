@@ -29,6 +29,8 @@ def test_models_are_enrolled_before_failures_and_other_models_continue(monkeypat
         {
             "environment": "test",
             "project": project,
+            "execution_engine": "spark",
+            "reference_namespace": "ops.monitoring",
             "model_name": f"cat.{project}.model",
             "model_version": "1",
             "source_table": "cat.data.source",
@@ -79,9 +81,10 @@ def test_disabled_models_remain_enrolled_without_observation(monkeypatch):
     assert result["disabled"] == 1
 
 
-def test_completed_report_reuses_mlflow_run(tmp_path):
+def test_completed_report_reuses_mlflow_run(tmp_path, monkeypatch):
     """A retry after a persistence failure must not create a second finished evidence run."""
     mlflow = pytest.importorskip("mlflow")
+    from skyulf.integrations.databricks.observability.monitoring import monitoring
     from skyulf.integrations.databricks.observability.monitoring.monitoring import _log_observation
     from skyulf.integrations.databricks.observability.monitoring.monitoring_config import (
         MonitorConfig,
@@ -101,7 +104,13 @@ def test_completed_report_reuses_mlflow_run(tmp_path):
     report = {"status": "healthy", "metrics": []}
     row = {"report_id": "abcdef123456", "model_version": "1"}
     first = _log_observation(config, row, report, {}, uri, "monitor")
+    original = row.pop("evidence_json")
+    retry = Mock(wraps=client)
+    monkeypatch.setattr(monitoring, "make_tracking_client", lambda uri: retry)
     second = _log_observation(config, row, report, {}, uri, "monitor")
+    retry.search_runs.assert_called_once()
+    retry.get_run.assert_not_called()
+    assert row["evidence_json"] == original
     assert first == second
     assert len(client.search_runs([experiment])) == 1
     evidence = json.loads(row["evidence_json"])
@@ -156,19 +165,22 @@ def test_invalid_notebook_cutoff_does_not_create_tables(monkeypatch):
 
 def test_inventory_run_does_not_overwrite_concurrent_producer_settings(monkeypatch):
     """Reading the inventory must never re-enroll an older snapshot over another repo's update."""
-    from skyulf.integrations.databricks.observability.monitoring import monitoring as monitoring
+    from skyulf.integrations.databricks.observability.monitoring import monitoring, monitoring_store
 
-    rows = [
-        {
-            "environment": "test",
-            "project": "other-repo",
-            "model_name": "models.risk.model",
-            "model_version": "3",
-            "source_table": "data.risk.source",
-            "prediction_table": "outputs.risk.predictions",
-        }
-    ]
-    monkeypatch.setattr(monitoring, "load_enrolled_models", lambda spark, ns: rows)
+    config = monitoring.MonitorConfig(
+        environment="test",
+        project="other-repo",
+        model_name="models.risk.model",
+        model_version="3",
+        source_table="data.risk.source",
+        prediction_table="outputs.risk.predictions",
+    )
+    row = monitoring_store.inventory_row(config, datetime.now(UTC))
+    spark = Mock()
+    spark.table.return_value.select.return_value.limit.return_value.collect.return_value = [row]
+    monkeypatch.setattr(monitoring_store, "ensure_owned_object", lambda *args: True)
+    parse = Mock(wraps=monitoring.MonitorConfig.from_dict)
+    monkeypatch.setattr(monitoring.MonitorConfig, "from_dict", parse)
     monkeypatch.setattr(
         monitoring, "enroll_monitor", Mock(side_effect=AssertionError("Stale inventory write"))
     )
@@ -183,6 +195,7 @@ def test_inventory_run_does_not_overwrite_concurrent_producer_settings(monkeypat
     )
     saved = []
     monkeypatch.setattr(monitoring, "persist_report", lambda spark, ns, row: saved.append(row))
-    result = monitoring.run_monitoring(Mock(), "ops.monitoring")
+    result = monitoring.run_monitoring(spark, "ops.monitoring")
     assert result["failed"] == 0
     assert saved[0]["model_name"] == "models.risk.model"
+    parse.assert_called_once()

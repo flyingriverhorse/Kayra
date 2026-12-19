@@ -21,10 +21,12 @@ from skyulf.integrations.mlflow.spark import _spark_environment, spark_model
         ("Category", "category"),
     ],
 )
-def test_shared_dtype_preserves_adapter_aliases(dtype, expected):
+def test_shared_dtype_preserves_adapter_aliases(dtype, expected, monkeypatch):
     """Signature and worker validation must normalize the same dtype vocabulary."""
     assert _model_metadata.normalized_dtype(dtype) == expected
-    assert spark_model._normalized_dtype(dtype) == expected
+    monkeypatch.setattr(spark_model, "mlflow_dtype", lambda name: name)
+    transport = "string" if dtype in {"Boolean", "Int64"} else expected
+    assert spark_model._expected_inputs([("x", dtype)]) == [("x", transport)]
 
 
 def test_local_dtype_wrapper_keeps_existing_entry_point():

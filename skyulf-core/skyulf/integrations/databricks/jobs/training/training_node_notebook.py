@@ -1,6 +1,7 @@
 """Thin notebook boundaries for named training tasks and independent report leaves."""
 
 import json
+from functools import cache, partial
 from typing import Any
 
 from ...lifecycle._lifecycle_state import LifecycleContext, PhaseStore
@@ -11,9 +12,9 @@ from ...model_sets.model_set_project import (
 )
 from ...observability.reports.training_node_output import render_training_node
 from ...observability.reports.training_summary import render_final_training_report
+from ...projects.yaml_config import WorkflowFiles
 from ..serving_handoff import (
     active_serving_settings,
-    publish_serving_handoff,
     require_serving_model,
 )
 from ..shared.job_output import render_lifecycle_output
@@ -25,7 +26,11 @@ from ..shared.job_runtime import (
     report_values,
     saved_notebook_request,
 )
-from .branch_notebook import load_training_branch_configs, render_branch_result
+from .branch_notebook import (
+    branch_parent_config,
+    load_training_branch_configs,
+    render_branch_result,
+)
 from .branch_tasks import (
     initialize_branch_training,
     run_branch_training,
@@ -44,13 +49,16 @@ def _saved(values: dict) -> tuple[PhaseStore, dict]:
     return store, options
 
 
-def _emit(dbutils: Any, outcome: Any, display_html: Any, render: Any) -> str:
+def _emit(dbutils: Any, outcome: Any, display_html: Any, render: Any, **task_values: Any) -> str:
     """Publish the small verified reference separately from readable notebook output."""
-    dbutils.jobs.taskValues.set(
-        key="reference_json", value=json.dumps(outcome.reference, sort_keys=True)
-    )
+    task_values["reference_json"] = json.dumps(outcome.reference, sort_keys=True, allow_nan=False)
     return notebook_output(
-        outcome.output, dbutils, render=render, display_html=display_html, exit_notebook=False
+        outcome.output,
+        dbutils,
+        task_values=task_values,
+        render=render,
+        display_html=display_html,
+        exit_notebook=False,
     )
 
 
@@ -75,22 +83,28 @@ def run_initialize_models_notebook(spark: Any, dbutils: Any, *, display_html: An
     action = values.get("lifecycle_action", "train")
     operator_options(action, values)
     serving = active_serving_settings(values)  # fail before training or alias changes
-    settings = load_project_model_set(values)
+    # Keep declaration errors ahead of workflow validation, even for operator actions.
+    files = WorkflowFiles(values["config_path"], shared=action == "train")
+    workflow = cache(partial(read_notebook_config, values, files=files))
+    settings = load_project_model_set(values, base_config=workflow, files=files)
     require_serving_model(serving, None if settings is None else settings["model_name"])
     source = ""
     if action == "train":
-        configs = load_training_branch_configs(values)
+        configs = load_training_branch_configs(values, base_config=workflow(), files=files)
         validate_model_task_names(values, set(configs))
+        base = branch_parent_config(workflow(), configs, set_enabled=settings is not None)
         if settings is not None:
             settings, source = capture_set_rules(values, settings)
     else:
         if settings is None:
             raise ValueError("Enable a model set before running model-set operations.")
-        configs = {"operator": read_notebook_config(values)}
-    tracking_uri = next(iter(configs.values())).get("tracking_uri", "databricks")
+        base = workflow()
+        configs = {"operator": base}
+    tracking_uri = base.get("tracking_uri", "databricks")
     outcome = initialize_branch_training(
         spark,
         configs=configs,
+        shared_config=base,
         settings=settings,
         composition_source=source,
         context=context,
@@ -98,17 +112,15 @@ def run_initialize_models_notebook(spark: Any, dbutils: Any, *, display_html: An
         experiment_name=values["experiment_name"],
         action=action,
         operator_values=values,
-        score_handoff=read_notebook_config(values)["score_handoff"],
-    )
-    dbutils.jobs.taskValues.set(key="tracking_uri", value=tracking_uri)
-    dbutils.jobs.taskValues.set(
-        key="training_requested", value=outcome.output["training_requested"]
+        score_handoff=workflow()["score_handoff"],
     )
     return _emit(
         dbutils,
         outcome,
         display_html,
         lambda payload: render_lifecycle_output("initialize", payload),
+        tracking_uri=tracking_uri,
+        training_requested=outcome.output["training_requested"],
     )
 
 
@@ -139,8 +151,6 @@ def run_models_report_notebook(dbutils: Any, *, display_html: Any = None) -> str
     phase = "model_decision" if store.request["action"] == "train" else "operator"
     output = dict(store.receipt(phase)["output"])
     output["score_requested"] = _set_score_requested(store.request, output)
-    dbutils.jobs.taskValues.set(key="score_requested", value=output["score_requested"])
-    publish_serving_handoff(dbutils, output.get("alias_change", output.get("receipt")), values)
     render = render_model_set_result
     if store.request["action"] == "train":
         render = lambda payload: render_final_training_report(
@@ -153,6 +163,8 @@ def run_models_report_notebook(dbutils: Any, *, display_html: Any = None) -> str
     return notebook_output(
         output,
         dbutils,
+        task_values={"score_requested": output["score_requested"]},
+        serving_handoff=(output.get("alias_change", output.get("receipt")), values),
         render=render,
         display_html=display_html,
         exit_notebook=False,

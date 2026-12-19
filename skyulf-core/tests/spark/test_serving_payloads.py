@@ -323,7 +323,10 @@ def test_partial_capture_metrics_preserve_drift_and_performance_eligibility(
         render_drift_output,
     )
     from skyulf.integrations.databricks.observability.monitoring.monitoring_store import result_row
-    from skyulf.integrations.databricks.observability.monitoring.serving import serving_labels
+    from skyulf.integrations.databricks.observability.monitoring.serving import (
+        serving_labels,
+        serving_observation,
+    )
     from skyulf.integrations.databricks.observability.monitoring.serving.serving_observation import (
         add_serving_report_details,
     )
@@ -414,7 +417,7 @@ def test_partial_capture_metrics_preserve_drift_and_performance_eligibility(
         "serving": summary,
     }
     monkeypatch.setattr(
-        monitoring_performance,
+        serving_observation,
         "read_serving_observation",
         lambda *a, **kw: (current, predictions, evidence, observed),
     )
@@ -764,13 +767,17 @@ def test_record_keys_ride_along_only_when_requested(spark):
     _, plain, _, _ = _parse(spark, [row])
     assert plain.columns == ["databricks_request_id", "request_row_index", "prediction"]
     _, keyed, summary, _ = _parse(spark, [row], record_key_columns=("company", "month"))
-    rows = keyed.orderBy("request_row_index").collect()
+    rows = (
+        keyed.selectExpr("*", f"unix_micros({serving_payloads.REQUEST_TIME}) AS request_us")
+        .orderBy("request_row_index")
+        .collect()
+    )
     assert [(r.company, r.month, r.prediction) for r in rows] == [
         ("11", "2026-09-01", 4.0),
         ("12", None, 5.0),
         (None, None, 6.0),
     ]
-    assert {r[serving_payloads.REQUEST_TIME] for r in rows} == {NOW.replace(tzinfo=None)}
+    assert {r.request_us for r in rows} == {int(NOW.timestamp() * 1_000_000)}
     assert summary["prediction_row_count"] == 3
 
 

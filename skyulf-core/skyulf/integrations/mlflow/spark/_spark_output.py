@@ -6,6 +6,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ....inference._spark_prediction import score_chunks
 from ....inference.fitted_pipeline import has_exclusion_steps
 
 SPARK_OUTPUT_PARAM = "spark_output"
@@ -63,14 +64,7 @@ def score_prediction_batches(
     )
     if frame.empty:
         return score(frame)
-    outputs = []
-    for start in range(0, len(frame), rows):
-        chunk = frame.iloc[start : start + rows]
-        output = score(chunk)
-        if not output.index.equals(chunk.index):
-            raise ValueError("Spark prediction chunk changed row identity or order.")
-        outputs.append(output)
-    return pd.concat(outputs, axis=0)
+    return pd.concat((output for _, output in score_chunks(frame, score, rows)), axis=0)
 
 
 def require_spark_output(

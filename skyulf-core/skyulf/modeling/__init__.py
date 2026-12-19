@@ -51,6 +51,10 @@ from .regression import (
 )
 from .sklearn_wrapper import SklearnApplier, SklearnCalculator
 
+# Public path for the tuning classes; ``skyulf.modeling._tuning`` stays private.
+from ._tuning.engine import TuningApplier, TuningCalculator  # isort: skip
+from ._tuning.schemas import TuningConfig, TuningResult  # isort: skip
+
 __all__ = [
     "BaseModelApplier",
     "BaseModelCalculator",
@@ -81,6 +85,10 @@ __all__ = [
     "StackingRegressorApplier",
     "StackingRegressorCalculator",
     "StatefulEstimator",
+    "TuningApplier",
+    "TuningCalculator",
+    "TuningConfig",
+    "TuningResult",
     "VotingClassifierApplier",
     "VotingClassifierCalculator",
     "VotingRegressorApplier",

@@ -71,6 +71,19 @@ Missing/unreadable evidence is **unavailable**, not
 proof that a check passed. Off is shown only when saved settings establish it.
 The summary uses the fitting run's saved configuration, not today's edited YAML.
 
+For a pinned candidate with batch scoring, **Where to look** can also show a
+one-time score command. Run it from the deployed project directory with your CLI
+profile. This example uses version 3 on the `test` target.
+
+```powershell
+databricks bundle run score -t test --profile YOUR_PROFILE --params score_model_version=3
+```
+
+Use the target and version in your report. This leaves the saved version and
+aliases unchanged. The hint requires a known target and candidate version and
+is omitted for endpoint-only delivery, model sets, pending recovery or an
+existing score handoff.
+
 Artifact links open that run's **Artifacts** tab; select the filename shown in
 the link. Threshold previews show at most ten entries and shorten long labels
 or values. Open `decision_threshold.json` for the complete saved mapping.

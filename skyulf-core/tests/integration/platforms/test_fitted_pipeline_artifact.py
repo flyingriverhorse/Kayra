@@ -1,6 +1,7 @@
 """A fitted local pipeline keeps its execution semantics when transported."""
 
 import json
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -51,6 +52,21 @@ def _fitted_pipeline(engine: str) -> tuple[SkyulfPipeline, pd.DataFrame]:
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_pipeline_save_uses_the_versioned_artifact(engine, tmp_path):
+    """The convenience API and the library must read each other's versioned exports."""
+    from skyulf.inference import load_pipeline, save_pipeline
+
+    pipeline, _ = _fitted_pipeline(engine)
+    path = tmp_path / "model"
+    pipeline.save(path)
+    assert load_pipeline(path).pipeline.fitted_engine == engine
+    with pytest.raises(FileExistsError):
+        pipeline.save(path)
+    save_pipeline(pipeline, tmp_path / "second")
+    assert SkyulfPipeline.load(tmp_path / "second").fingerprint() == pipeline.fingerprint()
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
 def test_fit_engine_survives_existing_pipeline_round_trip(engine: str, tmp_path) -> None:
     """MLflow packaging must know which local engine produced the fitted state."""
     pipeline, _ = _fitted_pipeline(engine)
@@ -86,6 +102,38 @@ def test_local_artifact_preserves_fitted_categorical_predictions(engine: str, tm
     np.testing.assert_allclose(polars_result["prediction"].to_numpy(), expected, rtol=0, atol=1e-10)
 
 
+def test_load_checks_runtime_once_per_artifact(tmp_path, monkeypatch) -> None:
+    """Rebuilding a verified manifest must not reread every installed package version."""
+    from skyulf.inference import fitted_pipeline
+
+    pipeline, _ = _fitted_pipeline("pandas")
+    path = tmp_path / "local-artifact"
+    fitted_pipeline.save_pipeline(pipeline, path)
+    read_runtime = fitted_pipeline.runtime_requirements
+    checks = []
+
+    def record_runtime():
+        """Keep the real package lookup and record its result."""
+        checks.append(read_runtime())
+        return checks[-1]
+
+    monkeypatch.setattr(fitted_pipeline, "runtime_requirements", record_runtime)
+    artifact = fitted_pipeline.load_pipeline(path)
+    assert checks == [artifact.manifest.requirements]
+
+
+def test_load_hashes_pipeline_payload_once(tmp_path) -> None:
+    """Rebuilding the manifest must reuse the digest of the verified pipeline bytes."""
+    from skyulf.inference import fitted_pipeline
+
+    pipeline, _ = _fitted_pipeline("pandas")
+    path = tmp_path / "local-artifact"
+    fitted_pipeline.save_pipeline(pipeline, path)
+    with patch.object(fitted_pipeline, "checksum", wraps=fitted_pipeline.checksum) as checksum:
+        fitted_pipeline.load_pipeline(path)
+    checksum.assert_called_once_with((path / "pipeline.pkl").read_bytes())
+
+
 def test_local_artifact_rejects_reordered_input(tmp_path) -> None:
     """Reordered raw columns must fail before fitted FE sees a changed schema."""
     from skyulf.inference.fitted_pipeline import load_pipeline, predict_pipeline, save_pipeline
@@ -94,7 +142,7 @@ def test_local_artifact_rejects_reordered_input(tmp_path) -> None:
     path = tmp_path / "local-artifact"
     save_pipeline(pipeline, path)
 
-    with pytest.raises(ValueError, match="column order"):
+    with pytest.raises(ValueError, match="column order.*expected 'city', got 'amount'"):
         predict_pipeline(query[["amount", "city"]], load_pipeline(path))
 
 

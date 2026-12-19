@@ -1,10 +1,10 @@
 """Connect explicit project model sets to frozen packages and serialized Bundle jobs."""
 
-import hashlib
 import html
 import json
 import tempfile
 from collections.abc import Callable
+from copy import deepcopy
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
@@ -18,8 +18,7 @@ from ....inference.project_code import load_project_module
 from ...mlflow.lifecycle.promotion import ExclusiveAliasWriterAdmission, controlled_champion_version
 from ...mlflow.registration.registry import (
     ResolvedModel,
-    downloaded_registered_payload,
-    load_local_package,
+    downloaded_registered_pipeline,
     packaged_artifact_path,
     register_model,
     resolve_model,
@@ -55,7 +54,7 @@ from ..jobs.shared.job_runtime import (
 from ..lifecycle.workflow import bind_target_name, probed_admission, resolve_target_config
 from ..projects._project_files import project_source, read_source
 from ..projects.workflow_config import validate_workflow_config
-from ..projects.yaml_config import read_inference_config
+from ..projects.yaml_config import WorkflowFiles
 from ..projects.yaml_recipes import feature_project_source
 from ..scoring.incremental.incremental_batch import (
     bounded_frame,
@@ -63,19 +62,30 @@ from ..scoring.incremental.incremental_batch import (
     validate_source_change_policy,
 )
 from ..shared._contracts import input_budget_bytes
-from ..training.branches import BranchTrainingResult, TrainingBranch, branch_training_payload
+from ..training.branches import (
+    BranchTrainingResult,
+    TrainingBranch,
+    branch_plan_digest,
+    branch_training_payload,
+)
 from ..training.tuning.search import base_model_config
 from .model_set_output import publication_policy, publication_views
 
 
 def load_project_model_set(
-    values: dict[str, str], base_config: dict[str, Any] | None = None
+    values: dict[str, str],
+    base_config: dict[str, Any] | Callable[[], dict[str, Any]] | None = None,
+    *,
+    files: WorkflowFiles | None = None,
 ) -> dict[str, Any] | None:
     """Resolve optional set destinations without loading training or composition source."""
-    path, declared = _project_set_declaration(values)
+    files = files or WorkflowFiles(values["config_path"], shared=True)
+    path, declared = _project_set_declaration(files)
     if path is None:
         return None
-    base = read_notebook_config(values) if base_config is None else base_config
+    base = read_notebook_config(values, files=files) if base_config is None else base_config
+    if not isinstance(base, dict):
+        base = base()
     settings = declared if declared is not None else _python_set_settings(path)
     if settings is None:
         return None
@@ -100,16 +110,16 @@ def load_project_model_set(
     return result
 
 
-def _project_set_declaration(values: dict[str, str]) -> tuple[Path | None, dict[str, Any] | None]:
+def _project_set_declaration(files: WorkflowFiles) -> tuple[Path | None, dict[str, Any] | None]:
     """Choose the optional YAML or legacy Python owner without ambiguous precedence."""
-    path = Path(values["config_path"]).parent.parent / "src/modeling/model_set.py"
-    yaml = read_inference_config(Path(values["config_path"]).parent)
+    path = files.path.parent.parent / "src/modeling/model_set.py"
+    yaml = files.inference
     declared = yaml.get("model_set") if yaml is not None else None
     if declared is not None and path.exists():
         raise ValueError("Model set settings defined in both inference.yml and model_set.py.")
     if declared is None and not path.exists():
         return None, None
-    return path, declared
+    return path, deepcopy(declared)
 
 
 def _python_set_settings(path: Path) -> dict[str, Any] | None:
@@ -298,18 +308,10 @@ def _verify_training_plan(
 ) -> None:
     """Bind every source, model and recipe in the packaging request to the saved plan."""
     payload = branch_training_payload(branches)
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode(
-        "utf-8"
-    )
-    if hashlib.sha256(encoded).hexdigest() != outcome.plan_sha256:
+    if branch_plan_digest(payload) != outcome.plan_sha256:
         raise ValueError("Model set branches differ from the completed training plan.")
     if any(outcome.components[branch.name].model_name != branch.model_name for branch in branches):
         raise ValueError("Model set component names differ from the completed training plan.")
-
-
-def _component_directory(resolved: ResolvedModel, tracking_uri: str, registry_uri: str) -> Path:
-    """Validate and reuse registered artifact bytes without reserializing fitted pipelines."""
-    return _component_payload(resolved, tracking_uri, registry_uri)[0]
 
 
 def _component_payload(
@@ -318,12 +320,12 @@ def _component_payload(
     """Retain verified native lookup lineage before extracting the raw fitted payload."""
     mlflow = require_mlflow()
     client = make_registry_client(mlflow, tracking_uri, registry_uri)
-    if not isinstance(resolved.digest, str):
-        raise ValueError("Component needs a resolved digest.")
-    with downloaded_registered_payload(
-        mlflow, client, resolved, tracking_uri, "local_pipeline"
-    ) as (package, model):
-        artifact = load_local_package(package, model, resolved.digest)
+    with downloaded_registered_pipeline(mlflow, client, resolved, tracking_uri) as (
+        package,
+        model,
+        artifact,
+    ):
+        # Fitted code ran during loading. Recheck the envelope before copying files.
         raw_path, raw, _ = unwrap_feature_package(package, model)
         return packaged_artifact_path(raw_path, raw.flavors, "local_pipeline"), artifact
 
@@ -743,7 +745,6 @@ def run_model_set_score_notebook(
 ) -> str:
     """Score one frozen set with a fixed role and one controlled champion lookup."""
     from ..observability.monitoring.monitoring_registration import (  # noqa: PLC0415
-        publish_monitoring_request,
         validate_monitoring_settings,
     )
     from ..scoring.incremental.scoring_recovery import run_scoring_step  # noqa: PLC0415
@@ -754,7 +755,6 @@ def run_model_set_score_notebook(
     payload = run_scoring_step(
         config, dbutils, lambda: score_model_set_payload(spark, config, values)
     )
-    publish_monitoring_request(dbutils, payload)
     return notebook_output(
         payload,
         dbutils,

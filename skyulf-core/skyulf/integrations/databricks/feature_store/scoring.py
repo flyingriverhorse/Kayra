@@ -69,11 +69,6 @@ def validate_feature_source(frame: Any, artifact: Any) -> None:
         raise ValueError(f"Missing native feature scoring source inputs: {sorted(missing)}.")
 
 
-def _current_feature_table(spark: Any, name: str) -> dict[str, Any]:
-    """Read current Delta identity and version without collecting feature values."""
-    return snapshots.snapshot_table(spark, name)
-
-
 def _validate_binding_snapshot(spark: Any, binding: dict[str, Any]) -> None:
     """Reject feature-only changes rather than silently returning a stale base-source no-op."""
     snapshots.validate_snapshots(spark, binding["lookup_evidence"]["feature_tables"])

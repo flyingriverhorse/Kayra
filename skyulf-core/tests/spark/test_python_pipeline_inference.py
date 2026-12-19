@@ -1,6 +1,7 @@
 """Worker-side Python feature engineering must preserve local predictions."""
 
 from dataclasses import replace
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -47,7 +48,12 @@ def test_python_pipeline_matches_local_for_each_training_engine(
     old_limit = spark.conf.get("spark.sql.execution.arrow.maxRecordsPerBatch")
     spark.conf.set("spark.sql.execution.arrow.maxRecordsPerBatch", str(arrow_rows))
     try:
-        rows = _predict(frame, regression_bundle).orderBy("id").collect()
+        with patch.object(
+            FeatureEngineer, "from_state", wraps=FeatureEngineer.from_state
+        ) as restore:
+            predictions = _predict(frame, regression_bundle)
+        assert restore.call_count == 1
+        rows = predictions.orderBy("id").collect()
     finally:
         spark.conf.set("spark.sql.execution.arrow.maxRecordsPerBatch", old_limit)
     np.testing.assert_allclose([row.prediction for row in rows], expected.prediction, rtol=1e-10)
@@ -78,13 +84,12 @@ def test_python_pipeline_applies_frozen_feature_state_once_per_worker_iterator(
         return engineer
 
     monkeypatch.setattr(module.FeatureEngineer, "from_state", record_restore)
-    worker = module._python_pipeline_prediction_iterator(
-        regression_bundle.feature_state,
+    worker = module._prediction_iterator(
         regression_bundle.model_payload,
         regression_bundle.manifest,
         ("id",),
         2,
-        8 * 1024 * 1024,
+        preprocessing=(regression_bundle.feature_state, 8 * 1024 * 1024),
     )
     batches = iter(
         [
@@ -96,6 +101,32 @@ def test_python_pipeline_applies_frozen_feature_state_once_per_worker_iterator(
     assert len(restored) == 1
     assert transformed == [2, 1]
     assert result.columns.tolist() == ["id", "prediction"]
+
+
+@pytest.mark.parametrize("python_features", [False, True])
+def test_worker_rejects_reordered_predictions_before_attaching_keys(
+    regression_bundle, python_features, monkeypatch
+):
+    """A reordered scorer output must never receive the original row identities."""
+    from skyulf.inference import spark as module
+
+    def reverse(features, model, manifest, index):
+        """Return the right number of values attached to the wrong rows."""
+        return pd.DataFrame({"prediction": [1.0, 2.0]}, index=index[::-1])
+
+    monkeypatch.setattr(module, "_predict_features", reverse)
+    worker = module._prediction_iterator(
+        regression_bundle.model_payload,
+        regression_bundle.manifest,
+        ("id",),
+        2,
+        preprocessing=(regression_bundle.feature_state, 8 * 1024 * 1024)
+        if python_features
+        else None,
+    )
+    batch = pd.DataFrame({"id": [10, 11], "x": [80.0, 90.0], "z": [4.0, 5.0]})
+    with pytest.raises(ValueError, match="changed row identity or order"):
+        list(worker(iter([batch])))
 
 
 def test_python_pipeline_never_fits_or_materializes_source(spark, regression_bundle, monkeypatch):

@@ -12,15 +12,13 @@ from skyulf.integrations.databricks.lifecycle.workflow import (
     bind_target_name,
     resolve_target_config,
 )
+from skyulf.integrations.databricks.projects import workflow_config
 from skyulf.integrations.databricks.projects.project import load_project_workflow
 from skyulf.integrations.databricks.projects.source_validation import (
     query_source_sql,
     validate_project_sources,
 )
-from skyulf.integrations.databricks.projects.workflow_config import (
-    preview_summary,
-    preview_workflow_config,
-)
+from skyulf.integrations.databricks.projects.workflow_config import preview_workflow_config
 from skyulf.integrations.databricks.projects.yaml_config import (
     project_config_path,
     read_workflow_config,
@@ -29,19 +27,32 @@ from skyulf.modeling.base import BaseModelCalculator
 from skyulf.registry import NodeRegistry
 
 
+def _sections(config, action):
+    """Keep projects using the pinned Core 0.9.7 preview API runnable."""
+    if hasattr(workflow_config, "preview_sections"):
+        return workflow_config.preview_sections(config, action=action)
+    return (
+        workflow_config.preview_summary(config, action=action),
+        preview_workflow_config(config, action=action),
+    )
+
+
 def _preview(config, action):
     """Show every requested candidate, including its independent preprocessing and search."""
     if config.get("training_layout") != "model_competition":
-        summary = preview_summary(config, action=action)
-        return summary + "\n\n" + preview_workflow_config(config, action=action)
-    first = next(iter(config["competition"]["candidates"].values()))
+        return "\n\n".join(_sections(config, action=action))
+    candidates = iter(config["competition"]["candidates"].items())
+    first_name, first = next(candidates)
+    summary, details = _sections({**config, "pipeline": first["pipeline"]}, action=action)
     lines = [
-        preview_summary({**config, "pipeline": first["pipeline"]}, action=action),
+        summary,
         "",
         "Model competition: shared source, target and CV; separate candidate training tasks.",
         "Only the CV winner receives the final holdout check and registration.",
+        f"\nCandidate: {first_name}",
+        details,
     ]
-    for name, candidate in config["competition"]["candidates"].items():
+    for name, candidate in candidates:
         lines.append(f"\nCandidate: {name}")
         selected = {**config, "pipeline": candidate["pipeline"]}
         lines.append(preview_workflow_config(selected, action=action))
@@ -56,18 +67,23 @@ def _schedule_warning(config):
     return ""
 
 
+def _branches(config, path, bindings):
+    """Keep local and online previews bound to the same deployment settings."""
+    return load_training_branch_configs(
+        {
+            "config_path": str(path),
+            "workflow_contract": "3",
+            "deployed_score_handoff": config["score_handoff"],
+            "deployed_auto_rebuild_on_cdf_expiry": "{{.rescore_when_history_expires}}",
+            **bindings,
+        }
+    )
+
+
 def _project_preview(config, path, bindings, action):
     """Preview each branch's own settings using the same loader as training."""
     if config.get("training_layout") == "multi_target":
-        branches = load_training_branch_configs(
-            {
-                "config_path": str(path),
-                "workflow_contract": "3",
-                "deployed_score_handoff": config["score_handoff"],
-                "deployed_auto_rebuild_on_cdf_expiry": "{{.rescore_when_history_expires}}",
-                **bindings,
-            }
-        )
+        branches = _branches(config, path, bindings)
         return "\n\n".join(
             f"Branch: {name}\n{_schedule_warning(branch)}{preview_workflow_config(branch, action=action)}"
             for name, branch in branches.items()
@@ -85,15 +101,7 @@ def _source_preview(config, path, bindings, args):
     client = WorkspaceClient(profile=args.profile)
     query = partial(query_source_sql, client, args.warehouse_id)
     if config.get("training_layout") == "multi_target":
-        configs = load_training_branch_configs(
-            {
-                "config_path": str(path),
-                "workflow_contract": "3",
-                "deployed_score_handoff": config["score_handoff"],
-                "deployed_auto_rebuild_on_cdf_expiry": "{{.rescore_when_history_expires}}",
-                **bindings,
-            }
-        )
+        configs = _branches(config, path, bindings)
     else:
         loaded = load_project_workflow(config, path.parents[1] / "src/features")
         configs = {"main": resolve_target_config(loaded, bindings)}

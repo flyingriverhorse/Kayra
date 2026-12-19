@@ -47,6 +47,8 @@ if _imblearn_metrics is not None:
 DEFAULT_SILHOUETTE_SAMPLE_SIZE = 10_000
 DEFAULT_SILHOUETTE_RANDOM_STATE = 42
 _NAN_CLUSTER_LABEL = object()
+# These spellings and their order are shared by tuning and binary evaluation.
+ROC_AUC_VARIANTS = ("roc_auc_ovr", "roc_auc_ovo", "roc_auc_ovr_weighted", "roc_auc_ovo_weighted")
 SilhouetteSampleSize = int | np.integer[Any]
 
 
@@ -198,18 +200,12 @@ def calculate_classification_metrics(
     # For metrics calculation, we might need numpy arrays for y
     y_arr = y_np
 
-    metrics: dict[str, float] = {
+    metrics = {
         "accuracy": float(accuracy_score(y_arr, predictions)),
         "balanced_accuracy": float(balanced_accuracy_score(y_arr, predictions)),
-        "precision_weighted": float(
-            precision_score(y_arr, predictions, average="weighted", zero_division=0)
-        ),
-        "recall_weighted": float(
-            recall_score(y_arr, predictions, average="weighted", zero_division=0)
-        ),
-        "f1_weighted": float(f1_score(y_arr, predictions, average="weighted", zero_division=0)),
-        "matthews_corrcoef": float(matthews_corrcoef(y_arr, predictions)),
     }
+    _add_precision_recall_f1(metrics, y_arr, predictions, average="weighted")
+    metrics["matthews_corrcoef"] = float(matthews_corrcoef(y_arr, predictions))
 
     _add_binary_unweighted_metrics(metrics, model, y_arr, predictions, omitted_metrics)
 
@@ -237,6 +233,19 @@ def calculate_classification_metrics(
     return metrics
 
 
+def _add_precision_recall_f1(
+    metrics: dict[str, float], y_arr: Any, predictions: Any, *, average: str, pos_label: Any = 1
+) -> None:
+    """Count classes once for the three scores with the same averaging policy."""
+    precision, recall, f1, _ = sklearn_metrics.precision_recall_fscore_support(
+        y_arr, predictions, average=average, pos_label=pos_label, zero_division=0
+    )
+    suffix = "_weighted" if average == "weighted" else ""
+    metrics["precision" + suffix] = float(precision)
+    metrics["recall" + suffix] = float(recall)
+    metrics["f1" + suffix] = float(f1)
+
+
 def _add_binary_unweighted_metrics(
     metrics: dict[str, float],
     model: Any,
@@ -249,8 +258,8 @@ def _add_binary_unweighted_metrics(
     Determines the actual positive-class label rather than relying on sklearn's default
     pos_label=1, which raises for non-{0,1} binary labels (e.g. "yes"/"no", {1,2}, {-1,1})
     — mirrors the pos_label resolution already used in _evaluation/classification.py.
-    No-op outside binary classification; each metric is computed in isolation and a
-    failure omits only that metric (with a warning).
+    No-op outside binary classification. If the combined pass fails, retry each
+    score individually so only the unavailable metrics are omitted and logged.
     """
     try:
         unique_classes = np.unique(y_arr)
@@ -270,25 +279,28 @@ def _add_binary_unweighted_metrics(
         if len(unique_classes) != 2:
             return
         pos_label = unique_classes[1]
-    for key, scorer in (
-        ("precision", precision_score),
-        ("recall", recall_score),
-        ("f1", f1_score),
-    ):
-        _try_add_metric(
-            metrics,
-            key,
-            scorer,
-            y_arr,
-            predictions,
-            average="binary",
-            pos_label=pos_label,
-            zero_division=0,
-            omitted_metrics=omitted_metrics,
-        )
+    try:
+        _add_precision_recall_f1(metrics, y_arr, predictions, average="binary", pos_label=pos_label)
+    except (ValueError, TypeError, ZeroDivisionError):
+        for key, scorer in (
+            ("precision", precision_score),
+            ("recall", recall_score),
+            ("f1", f1_score),
+        ):
+            _try_add_metric(
+                metrics,
+                key,
+                scorer,
+                y_arr,
+                predictions,
+                average="binary",
+                pos_label=pos_label,
+                zero_division=0,
+                omitted_metrics=omitted_metrics,
+            )
 
 
-def _weighted_pr_auc(y_arr: Any, proba: Any, classes: Any) -> float:
+def weighted_multiclass_pr_auc(y_arr: Any, proba: Any, classes: Any) -> float:
     """Multiclass weighted PR-AUC: binarize labels, then weighted average precision."""
     y_indicator = label_binarize(y_arr, classes=classes)
     return average_precision_score(y_indicator, proba, average="weighted")
@@ -307,59 +319,29 @@ def _add_multiclass_roc_pr_auc_metrics(
     Each metric is computed in isolation so a single failure omits only that
     metric (with a warning) instead of dropping the whole group.
     """
-    # OVR variants — the weighted and macro forms share nothing, so compute both
-    # independently; keep the legacy ``roc_auc_weighted`` alias for compat.
-    _try_add_metric(
-        metrics,
-        "roc_auc_ovr_weighted",
-        roc_auc_score,
-        y_arr,
-        proba,
-        multi_class="ovr",
-        average="weighted",
-        labels=classes,
-        omitted_metrics=omitted_metrics,
-    )
-    if "roc_auc_ovr_weighted" in metrics:
-        metrics["roc_auc_weighted"] = metrics["roc_auc_ovr_weighted"]  # kept for backward compat
-    _try_add_metric(
-        metrics,
-        "roc_auc_ovr",
-        roc_auc_score,
-        y_arr,
-        proba,
-        multi_class="ovr",
-        average="macro",
-        labels=classes,
-        omitted_metrics=omitted_metrics,
-    )
-    # OVO variants
-    _try_add_metric(
-        metrics,
-        "roc_auc_ovo",
-        roc_auc_score,
-        y_arr,
-        proba,
-        multi_class="ovo",
-        average="macro",
-        labels=classes,
-        omitted_metrics=omitted_metrics,
-    )
-    _try_add_metric(
-        metrics,
-        "roc_auc_ovo_weighted",
-        roc_auc_score,
-        y_arr,
-        proba,
-        multi_class="ovo",
-        average="weighted",
-        labels=classes,
-        omitted_metrics=omitted_metrics,
-    )
+    for key, strategy, average in (
+        ("roc_auc_ovr_weighted", "ovr", "weighted"),
+        ("roc_auc_ovr", "ovr", "macro"),
+        ("roc_auc_ovo", "ovo", "macro"),
+        ("roc_auc_ovo_weighted", "ovo", "weighted"),
+    ):
+        _try_add_metric(
+            metrics,
+            key,
+            roc_auc_score,
+            y_arr,
+            proba,
+            multi_class=strategy,
+            average=average,
+            labels=classes,
+            omitted_metrics=omitted_metrics,
+        )
+        if key == "roc_auc_ovr_weighted" and key in metrics:
+            metrics["roc_auc_weighted"] = metrics[key]
     _try_add_metric(
         metrics,
         "pr_auc_weighted",
-        _weighted_pr_auc,
+        weighted_multiclass_pr_auc,
         y_arr,
         proba,
         classes,
@@ -420,13 +402,7 @@ def _add_roc_pr_auc_metrics(
 def _add_binary_probability_aliases(metrics: dict[str, float]) -> None:
     """Expose admitted binary AUC names with the same positive-class score semantics."""
     if "roc_auc" in metrics:
-        for name in (
-            "roc_auc_weighted",
-            "roc_auc_ovr",
-            "roc_auc_ovo",
-            "roc_auc_ovr_weighted",
-            "roc_auc_ovo_weighted",
-        ):
+        for name in ("roc_auc_weighted", *ROC_AUC_VARIANTS):
             metrics[name] = metrics["roc_auc"]
     if "pr_auc" in metrics:
         metrics["pr_auc_weighted"] = metrics["pr_auc"]

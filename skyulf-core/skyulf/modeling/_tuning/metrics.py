@@ -12,39 +12,11 @@ from typing import Any
 import numpy as np
 import pandas as pd
 from sklearn.metrics import average_precision_score, get_scorer, make_scorer
-from sklearn.preprocessing import label_binarize
 
-from .._evaluation.metrics import geometric_mean_score
+from .._evaluation.metrics import ROC_AUC_VARIANTS, geometric_mean_score, weighted_multiclass_pr_auc
 from .schemas import TuningConfig
 
-INVALID_REGRESSION_METRICS = frozenset(
-    {
-        "accuracy",
-        "f1",
-        "precision",
-        "recall",
-        "roc_auc",
-        "f1_weighted",
-        "balanced_accuracy",
-        "log_loss",
-        "matthews_corrcoef",
-        "roc_auc_weighted",
-        "roc_auc_ovr",
-        "roc_auc_ovo",
-        "roc_auc_ovr_weighted",
-        "roc_auc_ovo_weighted",
-        "pr_auc",
-        "pr_auc_weighted",
-        "g_score",
-    }
-)
-
-METRIC_ALIAS_MAP: dict[str, str] = {
-    "mse": "neg_mean_squared_error",
-    "mae": "neg_mean_absolute_error",
-    "rmse": "neg_root_mean_squared_error",
-    "r2": "r2",
-    "explained_variance": "explained_variance",
+_CLASSIFICATION_ALIASES = {
     "accuracy": "accuracy",
     "balanced_accuracy": "balanced_accuracy",
     "f1": "f1",
@@ -52,13 +24,20 @@ METRIC_ALIAS_MAP: dict[str, str] = {
     "precision": "precision",
     "recall": "recall",
     "roc_auc": "roc_auc",
-    "roc_auc_ovr": "roc_auc_ovr",
-    "roc_auc_ovo": "roc_auc_ovo",
-    "roc_auc_ovr_weighted": "roc_auc_ovr_weighted",
-    "roc_auc_ovo_weighted": "roc_auc_ovo_weighted",
+    **{name: name for name in ROC_AUC_VARIANTS},
     "pr_auc": "average_precision",
     "log_loss": "neg_log_loss",
     "matthews_corrcoef": "matthews_corrcoef",
+}
+
+# Databricks also uses these keys as an allowlist, including identity aliases.
+METRIC_ALIAS_MAP: dict[str, str] = {
+    "mse": "neg_mean_squared_error",
+    "mae": "neg_mean_absolute_error",
+    "rmse": "neg_root_mean_squared_error",
+    "r2": "r2",
+    "explained_variance": "explained_variance",
+    **_CLASSIFICATION_ALIASES,
 }
 
 # Binary-default sklearn scorers whose score function takes ``pos_label``.
@@ -85,9 +64,7 @@ def _weighted_pr_auc(estimator: Any, X: Any, y_true: Any) -> float:
     if len(classes) == 2:
         pos_probs = proba if proba.ndim == 1 else proba[:, 1]
         return average_precision_score(y_true, pos_probs, pos_label=classes[1])
-    return average_precision_score(
-        label_binarize(y_true, classes=classes), proba, average="weighted"
-    )
+    return weighted_multiclass_pr_auc(y_true, proba, classes)
 
 
 def _pr_auc_weighted_scorer() -> Any:
@@ -138,6 +115,12 @@ CUSTOM_SCORER_BUILDERS: dict[str, Callable[[], Any]] = {
     "g_score": _g_score_scorer,
 }
 
+# Both custom scorers are classification-only. The legacy evaluation alias
+# roc_auc_weighted must still raise for regression without becoming a tuning option.
+INVALID_REGRESSION_METRICS = frozenset(
+    {*_CLASSIFICATION_ALIASES, *CUSTOM_SCORER_BUILDERS, "roc_auc_weighted"}
+)
+
 
 def validate_metric_for_problem_type(problem_type: str, metric: str) -> None:
     """Raises a clear ``ValueError`` if a classification-only metric is used for regression."""
@@ -181,33 +164,14 @@ def resolve_metric(config: TuningConfig, y: Any, problem_type: str) -> str:
     Friendly aliases become sklearn scoring strings, and binary-default
     metrics switch to weighted for multiclass targets.
     """
-    metric = config.metric
-
-    # --- VALIDATION: Metric Consistency Check ---
-    # The schema defaults metric to "accuracy". If the user is doing Regression but "accuracy"
-    # (or another classification metric) is selected, we raise a clear error instead of crashing deeply in sklearn.
-    validate_metric_for_problem_type(problem_type, metric)
-    # -----------------------------------------------
-
-    # Map common user-friendly metrics to sklearn scoring strings
-    if metric in METRIC_ALIAS_MAP:
-        metric = METRIC_ALIAS_MAP[metric]
-
-    if problem_type == "classification":
-        # Check if target is multiclass
-        is_multiclass = is_multiclass_target(y)
-
-        # If multiclass and metric is binary-default, switch to weighted
-        # Note: We check against the mapped names now (e.g. "f1", "precision")
-        if is_multiclass and metric in [
-            "average_precision",
-            "f1",
-            "precision",
-            "recall",
-            "roc_auc",
-        ]:
-            metric = weight_metric_for_multiclass(metric, config.metric)
-
+    validate_metric_for_problem_type(problem_type, config.metric)
+    metric = METRIC_ALIAS_MAP.get(config.metric, config.metric)
+    if (
+        problem_type == "classification"
+        and is_multiclass_target(y)
+        and (metric in BINARY_POS_LABEL_METRICS or metric == "roc_auc")
+    ):
+        return weight_metric_for_multiclass(metric, config.metric)
     return metric
 
 

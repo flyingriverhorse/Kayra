@@ -10,22 +10,20 @@ from ...core.capabilities import ExecutionCapability
 from ...core.meta.decorators import node_meta
 from ...engines.sklearn_bridge import SklearnBridge
 from ...registry import NodeRegistry
-from ...utils import user_picked_no_columns
 from .._artifacts import MaxAbsScalerArtifact
 from .._fitted_validation import _columns, local_state_fields
 from .._helpers import (
     decimal_columns_to_float,
-    promote_configured_columns_to_float64,
     resolve_valid_columns,
     safe_scale,
 )
-from .._schema import SkyulfSchema
-from ..base import BaseApplier, BaseCalculator, apply_method, fit_method
-from ..dispatcher import apply_dual_engine, fit_dual_engine
+from ..base import BaseApplier, apply_method, fit_method
+from ..dispatcher import apply_dual_engine
 from ._common import (
-    _select_subset_pandas,
-    _select_subset_polars,
+    _ScalerCalculator,
     divide_polars_column,
+    fit_scaler,
+    local_scaler_capability,
     validate_scaler_vector,
 )
 
@@ -47,10 +45,7 @@ class MaxAbsScalerApplier(BaseApplier):
     @staticmethod
     def inference_capability(state: dict, *, engine: str) -> ExecutionCapability | None:
         """Describe local saved apply context without granting worker execution."""
-        if engine not in ("pandas", "polars"):
-            return None
-        MaxAbsScalerApplier.validate_inference_state(state)
-        return ExecutionCapability(engine, "apply", "local", "preserve", "row")
+        return local_scaler_capability(state, engine, MaxAbsScalerApplier.validate_inference_state)
 
     @apply_method
     def apply(self, X: Any, _y: Any, params: dict[str, Any]) -> Any:  # pylint: disable=arguments-differ
@@ -105,41 +100,16 @@ class MaxAbsScalerApplier(BaseApplier):
     params={"columns": []},
     learns_from_data=True,
 )
-class MaxAbsScalerCalculator(BaseCalculator):
+class MaxAbsScalerCalculator(_ScalerCalculator):
     """Fit per-column maximum-absolute-value statistics via sklearn's ``MaxAbsScaler``."""
-
-    def infer_output_schema(
-        self, input_schema: SkyulfSchema, config: dict[str, Any]
-    ) -> SkyulfSchema:
-        """Return a schema with transformed columns promoted to ``float64``."""
-        return promote_configured_columns_to_float64(input_schema, config)
 
     @fit_method
     def fit(self, X: Any, _y: Any, config: dict[str, Any]) -> MaxAbsScalerArtifact:  # pylint: disable=arguments-differ
         """Dispatch the fit to the active engine and return the max-abs statistics artifact."""
-        if user_picked_no_columns(config):
-            return cast(MaxAbsScalerArtifact, {})
-        return cast(
-            MaxAbsScalerArtifact,
-            fit_dual_engine(X, config, {"polars": self._fit_polars, "pandas": self._fit_pandas}),
-        )
-
-    @staticmethod
-    def _fit_polars(X: Any, _y: Any, config: dict[str, Any]) -> dict[str, Any]:
-        cols, X_subset = _select_subset_polars(X, config)
-        if not cols:
-            return {}
-        return _fit_maxabs(X_subset, cols)
-
-    @staticmethod
-    def _fit_pandas(X: Any, _y: Any, config: dict[str, Any]) -> dict[str, Any]:
-        cols, X_subset = _select_subset_pandas(X, config)
-        if not cols:
-            return {}
-        return _fit_maxabs(X_subset, cols)
+        return cast(MaxAbsScalerArtifact, fit_scaler(X, config, _fit_maxabs))
 
 
-def _fit_maxabs(X_subset: Any, cols: list[str]) -> dict[str, Any]:
+def _fit_maxabs(X_subset: Any, cols: list[str], _config: dict[str, Any]) -> dict[str, Any]:
     scaler = MaxAbsScaler()
     X_np, _ = SklearnBridge.to_sklearn(X_subset)
     scaler.fit(X_np)

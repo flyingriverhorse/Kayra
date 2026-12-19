@@ -199,6 +199,45 @@ def setup(api, plan):
     )
 
 
+def test_scheduled_step_checks_current_receipt_under_admission(setup, monkeypatch):
+    """Reusing a job snapshot must retain the locked read and reject stale observations."""
+    from unittest.mock import Mock
+
+    before = setup.store.load()
+    load = Mock(wraps=setup.store.load)
+    monkeypatch.setattr(setup.store, "load", load)
+    args = {"store": setup.store, "admission": setup.admission, "expected_receipt": before}
+    result = setup.api.reconcile_rollout(setup.client, **args)
+    assert result.receipt_id == before["receipt_id"]
+    load.assert_called_once_with()
+    setup.store.write(before, expected_receipt_id=before["receipt_id"])
+    with pytest.raises(ValueError, match="receipt changed"):
+        setup.api.advance_rollout(setup.client, **args)
+    assert not setup.client.puts
+
+
+def test_receipt_write_hashes_each_readback_once(setup, monkeypatch):
+    """Both remote reads must remain verified without hashing the same final read twice."""
+    from unittest.mock import Mock
+
+    from skyulf.integrations.databricks.serving import rollout_store
+
+    digest = Mock(wraps=rollout_store.finite_json_digest)
+    download = Mock(wraps=setup.tracking.download_artifacts)
+    monkeypatch.setattr(rollout_store, "finite_json_digest", digest)
+    monkeypatch.setattr(setup.tracking, "download_artifacts", download)
+    setup.store.write({}, expected_receipt_id=setup.result.receipt_id)
+    assert download.call_count == 3
+    assert digest.call_count == 4
+
+
+def test_receipt_write_rejects_stale_valid_pointer(setup, monkeypatch):
+    """A valid pointer to an older receipt cannot acknowledge the new write."""
+    monkeypatch.setattr(setup.tracking, "set_tag", lambda *args: None)
+    with pytest.raises(ValueError, match="failed pointer readback"):
+        setup.store.write({}, expected_receipt_id=setup.result.receipt_id)
+
+
 def evidence(state, now, verdict="PASS"):
     """Bind trusted-producer input to the entire observed current stage."""
     identity = asdict(state)
@@ -338,12 +377,22 @@ def test_prepared_before_submission_resumes_once(setup, monkeypatch):
         advance(s)
     assert s.client.puts == []
     monkeypatch.setattr(s.api, "_apply", original)
+    checks = []
+    validate = s.api._pending
+
+    def track_pending(record, plan, state):
+        """Keep validation on each side of the write without rechecking the same receipt."""
+        checks.append(record["receipt_id"])
+        return validate(record, plan, state)
+
+    monkeypatch.setattr(s.api, "_pending", track_pending)
     result = s.api.reconcile_rollout(
         s.client, store=s.store, admission=s.admission, clock=lambda: s.clock[0]
     )
     assert result.status == "COMMITTED"
     assert result.state.challenger_percentage == 10
     assert len(s.client.puts) == 1
+    assert len(checks) == len(set(checks)) == 2
 
 
 def test_submission_marker_before_transport_stays_uncertain(setup, monkeypatch):
@@ -431,7 +480,26 @@ def pending_native_response(s, *, extra=None):
     s.client.after_put = after_put
 
 
-def test_native_pending_start_time_stays_prepared_then_commits_once(setup):
+def test_delayed_put_warns_only_on_unchanged_replay(setup, caplog):
+    """Distinguish a delayed read after PUT from an unresolved prior operation."""
+    s = setup
+    previous = deepcopy(s.client.value["config"])
+    s.client.after_put = lambda: s.client.value.update(config=previous)
+    s.clock[0] += timedelta(days=1)
+    first = advance(s)
+    assert first.status == "PREPARED"
+    assert "OUTCOME_UNKNOWN" not in caplog.text
+    result = s.api.reconcile_rollout(
+        s.client, store=s.store, admission=s.admission, clock=lambda: s.clock[0]
+    )
+    assert result == first
+    assert "OUTCOME_UNKNOWN" in caplog.text and first.receipt_id in caplog.text
+    assert "revision 3" in caplog.text and "revision 4" in caplog.text
+    assert "do not resend" in caplog.text
+    assert len(s.client.puts) == 1
+
+
+def test_native_pending_start_time_stays_prepared_then_commits_once(setup, caplog):
     """An ordinary asynchronous native response must not become an unknown write outcome."""
     s = setup
     pending_native_response(s)
@@ -440,6 +508,8 @@ def test_native_pending_start_time_stays_prepared_then_commits_once(setup):
     assert pending.status == "PREPARED"
     assert pending.state.challenger_percentage == 0
     assert len(s.client.puts) == 1
+    assert s.api.reconcile_rollout(s.client, store=s.store, admission=s.admission) == pending
+    assert "OUTCOME_UNKNOWN" not in caplog.text
     s.client.value["config"] = s.client.value.pop("pending_config")
     s.client.value["config"].pop("start_time")
     s.client.value["state"]["config_update"] = "NOT_UPDATING"

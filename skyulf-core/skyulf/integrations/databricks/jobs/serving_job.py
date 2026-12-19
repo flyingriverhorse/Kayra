@@ -180,8 +180,10 @@ def run_daily_rollout(
             "Daily rollout policy differs from the initialized policy. "
             "Match the saved settings or initialize a new rollout."
         )
-    result = reconcile_rollout(client, store=store, admission=SingleWriterAdmission())
-    record = store.load()
+    result = reconcile_rollout(
+        client, store=store, admission=SingleWriterAdmission(), expected_receipt=before
+    )
+    record = before if result.receipt_id == before["receipt_id"] else store.load()
     approval = _approval(settings, record)
     if before["status"] == "PREPARED" or result.status != "COMMITTED":
         return asdict(result)
@@ -190,7 +192,11 @@ def run_daily_rollout(
     observation = _observe(spark, client, registry_client, settings, record, result, approval)
     persist_rollout_observation(store, observation)
     changed = advance_rollout(
-        client, store=store, admission=SingleWriterAdmission(), evidence=observation.evidence
+        client,
+        store=store,
+        admission=SingleWriterAdmission(),
+        evidence=observation.evidence,
+        expected_receipt=record,
     )
     output = _output(client, spark, approval, store, changed, settings)
     output["observation_sha256"] = observation.details_digest

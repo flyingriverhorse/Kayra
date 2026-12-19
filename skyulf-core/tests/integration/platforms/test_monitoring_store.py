@@ -2,7 +2,7 @@
 
 import json
 import os
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime, timedelta
 from threading import Barrier
 from types import SimpleNamespace
@@ -26,6 +26,26 @@ def config():
         source_table="features.risk.inputs",
         prediction_table="outputs.risk.predictions",
     )
+
+
+def test_one_policy_snapshot_per_row(monkeypatch):
+    """Row identity and the policy digest must share a single copy of the enrollment."""
+    from skyulf.integrations.databricks.observability.monitoring import monitoring_store as store
+    from skyulf.integrations.databricks.observability.monitoring.monitoring_config import (
+        json_digest,
+    )
+
+    policy = config()
+    payload = Mock(wraps=policy.payload)
+    monkeypatch.setattr(MonitorConfig, "payload", payload)
+    now = datetime(2026, 10, 1, tzinfo=UTC)
+    inventory = store.inventory_row(policy, now)
+    payload.assert_called_once_with()
+    payload.reset_mock()
+    result = store.result_row(policy, "2", now, now, now, {"status": "healthy"}, {})
+    payload.assert_called_once_with()
+    digest = json_digest(json.loads(inventory["config_json"]))
+    assert inventory["config_digest"] == result["config_digest"] == digest
 
 
 def test_result_identity_retries_and_late_labels():
@@ -220,7 +240,10 @@ def test_inventory_reads_other_repositories_without_file_input(monkeypatch):
     rows = [store.inventory_row(item, datetime.now(UTC)) for item in (first, second)]
     spark.table.return_value.select.return_value.limit.return_value.collect.return_value = rows
     monkeypatch.setattr(store, "ensure_owned_object", lambda *args: True)
+    encode = Mock(wraps=store._json)
+    monkeypatch.setattr(store, "_json", encode)
     loaded = store.load_enrolled_models(spark, "ops.monitoring", max_models=2)
+    encode.assert_not_called()
     assert [item["model_name"] for item in loaded] == [first.model_name, second.model_name]
     assert loaded[1]["enabled"] is False
 
@@ -244,27 +267,125 @@ def test_inventory_read_is_bounded_and_rejects_tampered_config(monkeypatch):
         store.load_enrolled_models(spark, "ops.monitoring")
 
 
-def test_project_monitoring_selects_only_its_enabled_environment(monkeypatch):
-    """Sharing the physical store must not make one project's job observe another project's rows."""
-    from skyulf.integrations.databricks.jobs.monitoring import spark_monitoring_job as job
+@pytest.fixture
+def shared_inventory():
+    """Keep the real ownership, selection and consistency checks over one synthetic snapshot."""
+    from skyulf.integrations.databricks.observability.monitoring import monitoring_store as store
 
+    spark = Mock()
+    spark.catalog.tableExists.return_value = True
+    spark.sql.return_value.first.return_value = {"value": store.OWNER}
     base = config().payload() | {
         "execution_engine": "spark",
-        "reference_namespace": "ops.skyulf_monitoring",
+        "reference_namespace": "ops.monitoring",
     }
-    entries = [
-        MonitorConfig.from_dict(base | changes)
-        for changes in ({}, {"project": "sales"}, {"environment": "prod"}, {"enabled": False})
-    ]
-    monkeypatch.setattr(
-        job, "load_enrolled_models", lambda *args: [item.payload() for item in entries]
-    )
+    own = MonitorConfig.from_dict(base)
+    other = MonitorConfig.from_dict(base | {"project": "sales", "enabled": False})
+    rows = [store.inventory_row(item, datetime.now(UTC)) for item in (own, other)]
+    spark.table.return_value.select.return_value.limit.return_value.collect.return_value = rows
+    return spark, rows, own
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    "defect",
+    [{"config_digest": "secret-value"}, {"enabled": True}, {"expected_interval_hours": 1.0}],
+)
+def test_foreign_inventory_mismatch_is_reported_only_in_scoped_jobs(
+    shared_inventory, caplog, reverse, defect
+):
+    """A broken foreign control cannot stop local work or be trusted by the central runner."""
+    from skyulf.integrations.databricks.jobs import serving_enrollment
+    from skyulf.integrations.databricks.jobs.lifecycle import retraining_task
+    from skyulf.integrations.databricks.jobs.monitoring import spark_monitoring_job as job
+    from skyulf.integrations.databricks.observability.monitoring import monitoring_store as store
+
+    spark, rows, own = shared_inventory
+    rows[1].update(defect)
+    if reverse:
+        rows.reverse()
+    values = {"monitoring_project": "risk", "monitoring_environment": "test"}
+    assert job.project_configs(spark, "ops.monitoring", values) == [own]
+    assert retraining_task._current_configs(spark, "ops.monitoring", values) == {
+        own.monitor_id: own
+    }
+    assert serving_enrollment._retire_previous(spark, "ops.monitoring", [own]) == []
+    assert caplog.text.count("inconsistent foreign monitoring") == 3
+    assert "secret-value" not in caplog.text and "sales" not in caplog.text
+    with pytest.raises(ValueError, match="integrity"):
+        store.load_enrolled_models(spark, "ops.monitoring")
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "own",
+        "project",
+        "environment",
+        "model_name",
+        "model_catalog",
+        "model_schema",
+        "selection",
+        "monitor_id",
+        "json",
+        "duplicate_key",
+        "duplicate_id",
+    ],
+)
+def test_project_inventory_fails_closed_for_ambiguous_or_local_rows(shared_inventory, defect):
+    """A corrupt owner, duplicate identity or local control must still stop the entire read."""
+    from skyulf.integrations.databricks.jobs.monitoring import spark_monitoring_job as job
+
+    spark, rows, own = shared_inventory
+    if defect == "own":
+        rows[0]["config_digest"] = "invalid"
+    elif defect == "duplicate_id":
+        rows[1]["config_digest"] = "invalid"
+        rows.append(rows[1].copy())
+    elif defect == "json":
+        rows[1]["config_json"] = "{"
+    elif defect == "duplicate_key":
+        rows[1]["config_json"] = '{"project":"risk",' + rows[1]["config_json"][1:]
+    else:
+        rows[1][defect] = "incorrect"
+    values = {"monitoring_project": own.project, "monitoring_environment": own.environment}
+    with pytest.raises(ValueError):
+        job.project_configs(spark, "ops.monitoring", values)
+
+
+def test_project_scope_preserves_snapshot_guards(shared_inventory):
+    """No route may bypass inventory ownership or the global reader budget."""
+    from skyulf.integrations.databricks.observability.monitoring import monitoring_store as store
+
+    spark, _, own = shared_inventory
+    with pytest.raises(ValueError, match="identifiers"):
+        store.load_project_monitors(spark, "ops.monitoring", own.environment, "")
+    spark.table.assert_not_called()
+    with pytest.raises(ValueError, match="limit"):
+        store.load_project_monitors(
+            spark, "ops.monitoring", own.environment, own.project, max_models=1
+        )
+    spark.sql.return_value.first.return_value = {"value": "foreign"}
+    with pytest.raises(ValueError, match="ownership"):
+        store.load_project_monitors(spark, "ops.monitoring", own.environment, own.project)
+
+
+def test_project_monitoring_selects_only_its_enabled_environment(shared_inventory):
+    """Sharing the physical store must not make one project's job observe another project's rows."""
+    from skyulf.integrations.databricks.jobs.monitoring import spark_monitoring_job as job
+    from skyulf.integrations.databricks.observability.monitoring import monitoring_store as store
+
+    spark, rows, own = shared_inventory
+    for changes in ({"environment": "prod"}, {"model_name": "models.risk.other", "enabled": False}):
+        rows.append(
+            store.inventory_row(MonitorConfig.from_dict(own.payload() | changes), datetime.now(UTC))
+        )
     selected = job.project_configs(
-        Mock(),
-        "ops.skyulf_monitoring",
+        spark,
+        "ops.monitoring",
         {"monitoring_project": "risk", "monitoring_environment": "test"},
     )
-    assert [item.monitor_id for item in selected] == [entries[0].monitor_id]
+    assert selected == [own]
 
 
 @pytest.fixture
@@ -352,7 +473,7 @@ def test_native_concurrent_first_bootstrap_reuses_owned_objects(
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         futures = [executor.submit(bootstrap) for _ in range(2)]
-        namespaces = [future.result(timeout=180) for future in futures]
+        namespaces = [future.result() for future in as_completed(futures, timeout=180)]
     assert namespaces[0] == namespaces[1]
     objects = delta_spark.catalog.listTables(namespaces[0])
     assert len(objects) == 12
@@ -370,7 +491,9 @@ def test_native_nullable_counts_preserve_zero_health_and_legacy_replays(
     spark = delta_spark
     namespace = store.ensure_monitoring_store(spark, *native_store_namespace)
     now = datetime(2026, 10, 1, tzinfo=UTC)
-    enrolled = config()
+    enrolled = MonitorConfig.from_dict(
+        config().payload() | {"execution_engine": "spark", "reference_namespace": namespace}
+    )
     zero_config = MonitorConfig.from_dict(enrolled.payload() | {"model_name": "models.risk.zero"})
     for entry in (enrolled, zero_config):
         store.enroll_monitor(spark, namespace, entry)

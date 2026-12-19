@@ -12,6 +12,7 @@ from .....inference.spark import predict_spark
 from ...data.admission import PublishAdmission, validate_admission
 from ...data.delta_io.delta import history, publish_replace_period, table_identity
 from ...shared._contracts import PREDICTION_METADATA_COLUMNS, BatchResult, BatchSpec, table_name
+from ..shared.prediction_output import align_prediction_output, stamp_identity
 
 __all__ = ["BatchResult", "BatchSpec", "run_batch"]
 
@@ -40,14 +41,7 @@ def run_batch(
     if source_id == table_identity(spark, spec.output_table):
         raise ValueError("Batch source and output table must be different.")
     functions = importlib.import_module("pyspark.sql.functions")
-    snapshot = (
-        history(spark, source)
-        .where(functions.col("version") == spec.source_version)
-        .select(functions.unix_micros("timestamp").alias("committed_us"))
-        .first()
-    )
-    if snapshot is None or snapshot.committed_us > int(spec.as_of_utc.timestamp() * 1_000_000):
-        raise ValueError("Source snapshot was not available at as_of or its history expired.")
+    committed_us = snapshot_commit_time(spark, source, spec, functions)
     frame = spark.read.format("delta").option("versionAsOf", spec.source_version).table(source)
     if table_identity(spark, source) != source_id:
         raise ValueError("Source table was replaced while pinning the snapshot.")
@@ -59,10 +53,8 @@ def run_batch(
         options=options,
         mode=spec.mode,
     )
-    output = predictions.join(
-        selected.select(*spec.record_key_columns, spec.period_column),
-        on=list(spec.record_key_columns),
-        how="inner",
+    output = join_prediction_period(
+        predictions, selected, spec.record_key_columns, spec.period_column
     )
     output = _complete_batch_output(spark, output, spec, functions)
     output, persisted = _persist_batch_output(output)
@@ -70,23 +62,50 @@ def run_batch(
         output_count = output.count()
         if input_count != output_count:
             raise ValueError("Prediction changed source row membership.")
-        manifest = batch_manifest(
-            spec, source_id, source, snapshot.committed_us, input_count, output_count
-        )
-        committed_version, recorded, replayed = publish_replace_period(
-            spark, output, spec, manifest=manifest, admission=admission
-        )
-        return BatchResult(
-            spec,
-            recorded["input_count"],
-            recorded["output_count"],
-            committed_version,
-            recorded,
-            replayed,
-        )
+        manifest = batch_manifest(spec, source_id, source, committed_us, input_count, output_count)
+        return publish_period(spark, output, spec, manifest, admission)
     finally:
         if persisted:
             output.unpersist()
+
+
+def snapshot_commit_time(spark: Any, source: str, spec: BatchSpec, functions: Any) -> int:
+    """Require the pinned Delta commit to have been available at the requested instant."""
+    snapshot = (
+        history(spark, source)
+        .where(functions.col("version") == spec.source_version)
+        .select(functions.unix_micros("timestamp").alias("committed_us"))
+        .first()
+    )
+    if snapshot is None or snapshot.committed_us > int(spec.as_of_utc.timestamp() * 1_000_000):
+        raise ValueError("Source snapshot was not available at as_of or its history expired.")
+    return snapshot.committed_us
+
+
+def join_prediction_period(
+    predictions: Any, selected: Any, keys: tuple[str, ...], period: str | None
+) -> Any:
+    """Restore event time by source key when the target carries a period."""
+    if period is None:
+        return predictions
+    return predictions.join(selected.select(*keys, period), on=list(keys), how="inner")
+
+
+def publish_period(
+    spark: Any, output: Any, spec: BatchSpec, manifest: dict[str, Any], admission: PublishAdmission
+) -> BatchResult:
+    """Report counts from the committed receipt, including on replay."""
+    committed_version, recorded, replayed = publish_replace_period(
+        spark, output, spec, manifest=manifest, admission=admission
+    )
+    return BatchResult(
+        spec,
+        recorded["input_count"],
+        recorded["output_count"],
+        committed_version,
+        recorded,
+        replayed,
+    )
 
 
 def _validate_batch_request(
@@ -159,14 +178,9 @@ def _persist_batch_output(output: Any) -> tuple[Any, bool]:
 
 def _complete_batch_output(spark: Any, output: Any, spec: BatchSpec, functions: Any) -> Any:
     """Attach concrete model metadata and check the precreated Delta schema."""
-    for name, value in (
-        ("run_id", spec.run_id),
-        ("model_name", spec.model_name),
-        ("model_version", spec.model_version),
-    ):
-        output = output.withColumn(name, functions.lit(value))
-    target = spark.table(spec.output_table)
-    if {f.name: f.dataType for f in output.schema} != {f.name: f.dataType for f in target.schema}:
-        raise ValueError("Output schema must match the precreated Delta target exactly.")
-    output = output.select(*target.columns)
-    return output
+    output = stamp_identity(output, functions, spec.run_id, spec.model_name, spec.model_version)
+    return align_prediction_output(
+        output,
+        spark.table(spec.output_table),
+        error="Output schema must match the precreated Delta target exactly.",
+    )

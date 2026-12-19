@@ -23,7 +23,7 @@ from pydantic import (
 def _non_finite_to_none(value: Any) -> Any:
     """Map NaN/inf to ``None`` so a profile never serializes a non-finite float.
 
-    ``orjson`` (the EDA route) coerces NaN to ``null`` on its own, but the
+    The EDA response encoder coerces NaN to ``null`` on its own, but the
     stdlib-JSON paths do not: ``model_dump(mode="json")`` keeps the Python
     ``nan``, ``json.dumps`` then emits a bare ``NaN`` token — invalid JSON that
     the browser's ``JSON.parse`` rejects — and SQLAlchemy writes that straight

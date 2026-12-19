@@ -122,7 +122,9 @@ def _fit_series(X: Any, column: str) -> tuple[pd.Series, bool]:
     series = X[column]
     if isinstance(series, pl.Series):
         if series.dtype.is_integer():
-            return pd.Series(series.to_list(), dtype=str(series.dtype)).dropna(), True
+            # Resolve the dtype before NumPy conversion, which can panic on Int128.
+            dtype = pd.api.types.pandas_dtype(str(series.dtype))
+            return pd.Series(series.drop_nulls().to_numpy(), dtype=dtype), True
         series = series.to_pandas()
     integer = pd.api.types.is_integer_dtype(series.dtype)
     return pd.to_numeric(series, errors="coerce").dropna(), integer

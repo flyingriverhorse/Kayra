@@ -7,6 +7,8 @@ import numpy as np
 import pandas as pd
 import polars as pl
 import pytest
+from sklearn.linear_model import LinearRegression, Ridge
+from sklearn.tree import DecisionTreeRegressor
 
 from skyulf.data.dataset import SplitDataset
 from skyulf.integrations.databricks.scoring.batch.frame_batch import fit_workflow
@@ -223,7 +225,7 @@ def test_classification_scores_string_labels_consistently(tmp_path, engine, meth
 @pytest.mark.parametrize("engine", ["pandas", "polars"])
 @pytest.mark.parametrize("nested_type", ["auto", "group_k_fold", "time_series_split"])
 def test_nested_fixed_uses_same_requested_metric_and_outer_policy(tmp_path, engine, nested_type):
-    """Nested singleton models and real searches must report the same RMSE objective."""
+    """Fixed models and real searches must report the same nested RMSE objective."""
     frame = _frame()
     if nested_type == "group_k_fold":
         frame["entity"] = np.repeat(np.arange(20), 4)
@@ -246,6 +248,175 @@ def test_nested_fixed_uses_same_requested_metric_and_outer_policy(tmp_path, engi
     assert first["scoring_metric"] == second["scoring_metric"] == "neg_root_mean_squared_error"
     assert first["evaluation_mode"] == second["evaluation_mode"] == "nested_cv"
     assert second["mean"] == pytest.approx(0, abs=1e-8)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("method", ["auto", "group_k_fold", "time_series_split"])
+@pytest.mark.parametrize(
+    ("model", "estimator", "params"),
+    [
+        ("linear_regression", LinearRegression, {"fit_intercept": False}),
+        ("ridge_regression", Ridge, {"alpha": 0.25, "fit_intercept": False}),
+        ("decision_tree_regressor", DecisionTreeRegressor, {"max_depth": 4}),
+    ],
+)
+def test_fixed_nested_matches_singleton(
+    tmp_path, monkeypatch, engine, method, model, estimator, params
+):
+    """Skipping singleton trials must preserve outer predictions, weights and all evidence."""
+    from skyulf.integrations.databricks.training.competition import competition_evaluation
+
+    frame = _frame()
+    frame["target"] += np.sin(frame.x)
+    if method == "group_k_fold":
+        frame["entity"] = np.repeat(np.arange(20), 4)
+    if method == "time_series_split":
+        frame["event"] = pd.date_range("2026-01-01", periods=len(frame), tz="UTC")
+    frame = frame.sample(frac=1, random_state=17).reset_index(drop=True)
+    native = pl.from_pandas(frame) if engine == "polars" else frame
+    cv = CVSpec(
+        enabled=True,
+        method="nested_cv",
+        folds=3,
+        inner_folds=2,
+        nested_type=method,
+        shuffle=method != "time_series_split",
+        random_state=13,
+        group_column="entity" if method == "group_k_fold" else None,
+    )
+    if estimator is DecisionTreeRegressor and method == "group_k_fold":
+        params = {**params, "random_state": 71}
+    artifact = _fit(tmp_path, native, cv, model, params)
+    fits = []
+    original_fit, original_predict = estimator.fit, estimator.predict
+
+    def fit(self, X, y, sample_weight=None):
+        """Track the rows seen by each genuine sklearn fit."""
+        assert sample_weight is not None
+        if estimator is DecisionTreeRegressor:
+            assert self.random_state == params.get("random_state", 42)
+        fits.append([np.asarray(y).tolist(), sample_weight.tolist()])
+        return original_fit(self, X, y, sample_weight=sample_weight)
+
+    def predict(self, X):
+        """Keep the first actual validation prediction per fit."""
+        result = original_predict(self, X)
+        if len(fits[-1]) == 2:
+            fits[-1].append(result.tolist())
+        return result
+
+    def evaluate():
+        """Use distinct weights to reveal permutation errors in temporal folds."""
+        return evaluate_competition_candidate(
+            native,
+            artifact,
+            cv,
+            target_column="target",
+            metric="heldout_rmse",
+            event_column="event" if cv.temporal else None,
+            max_rows=100,
+            max_bytes=100000,
+            sample_weight=frame.x.to_numpy() + 1,
+        )
+
+    monkeypatch.setattr(estimator, "fit", fit)
+    monkeypatch.setattr(estimator, "predict", predict)
+    with monkeypatch.context() as legacy:
+        legacy.setattr(competition_evaluation, "_can_score_fixed", lambda *args: False)
+        expected = evaluate()
+    assert len(fits) == 11
+    outer = [fits[i] for i in (2, 5, 8)]
+    fits.clear()
+    assert evaluate() == expected
+    assert len(fits) == 3
+    assert fits == outer
+
+
+def test_fixed_nested_preserves_tree_scaling_overflow(tmp_path):
+    """A tiny inner training range can overflow the tree's float32 validation input."""
+    frame = _frame()
+    tiny = np.tile([1e-15, 1e-15 + 1e-26], 10)
+    frame["x"] = np.tile(np.r_[tiny, np.full(20, 1e15)], 2)
+    cv = CVSpec(enabled=True, method="nested_cv", folds=2, inner_folds=2, shuffle=False)
+    artifact = _fit(tmp_path, frame, cv, "decision_tree_regressor", {"max_depth": 4})
+    with pytest.raises(ValueError, match="All trials failed.*float32"):
+        _evaluate(frame, artifact, cv)
+
+
+def test_fixed_nested_preserves_poisson_failure(tmp_path):
+    """Every outer target sum is positive, yet one inner Poisson fit has only zeroes."""
+    frame = _frame()
+    frame["target"] = np.tile(np.repeat([0.0, 1.0], 20), 2)
+    cv = CVSpec(enabled=True, method="nested_cv", folds=2, inner_folds=2, shuffle=False)
+    artifact = _fit(tmp_path, frame, cv, "decision_tree_regressor", {"criterion": "poisson"})
+    with pytest.raises(ValueError, match="All trials failed.*Poisson"):
+        _evaluate(frame, artifact, cv)
+
+
+def test_fixed_nested_preserves_inner_fit_failure(tmp_path):
+    """A neighbour count valid on outer rows can fail on the smaller inner folds."""
+    frame = _frame()
+    cv = CVSpec(enabled=True, method="nested_cv", folds=3, inner_folds=2)
+    artifact = _fit(tmp_path, frame, cv, "k_neighbors_regressor", {"n_neighbors": 30})
+    with pytest.raises(ValueError, match="All trials failed.*n_neighbors"):
+        _evaluate(frame, artifact, cv)
+
+
+@pytest.mark.parametrize("failure", ["weight_underflow", "score_overflow"])
+def test_fixed_nested_preserves_inner_numeric_failure(tmp_path, failure):
+    """Precision loss and overflow can invalidate inner fits even with finite outer scores."""
+    if failure == "weight_underflow":
+        x = np.arange(80, dtype=np.float32)
+        frame = pd.DataFrame({"x": x, "target": 2 * x + 1})
+        weights = np.full(len(frame), 1e-50)
+        weights[[0, 40]] = 1
+        match = "All trials failed.*Weights sum to zero"
+    else:
+        x = np.tile(np.r_[np.arange(20) * 1e-160, np.arange(20)], 2)
+        frame = pd.DataFrame({"x": x, "target": np.tile(np.arange(20), 4)})
+        weights = None
+        match = "All trials failed"
+    artifact = fit_workflow(
+        {"preprocessing": [], "modeling": {"type": "linear_regression", "params": {}}},
+        SplitDataset(train=frame, test=frame.head(0)),
+        target_column="target",
+        artifact_path=tmp_path / "artifact",
+        max_rows=100,
+        max_bytes=100000,
+    )
+    cv = CVSpec(enabled=True, method="nested_cv", folds=2, inner_folds=2, shuffle=False)
+    with pytest.raises(ValueError, match=match):
+        evaluate_competition_candidate(
+            frame,
+            artifact,
+            cv,
+            target_column="target",
+            metric="heldout_rmse",
+            max_rows=100,
+            max_bytes=100000,
+            sample_weight=weights,
+        )
+
+
+def test_fixed_nested_preflights_inner_weights(tmp_path, monkeypatch):
+    """Positive outer totals cannot excuse an empty inner training weight vector."""
+    frame = _frame()
+    cv = CVSpec(enabled=True, method="nested_cv", folds=2, inner_folds=2, shuffle=False)
+    artifact = _fit(tmp_path, frame, cv)
+    weights = np.zeros(len(frame))
+    weights[[0, 40]] = 1
+    monkeypatch.setattr(LinearRegression, "fit", lambda *args, **kwargs: pytest.fail("fit"))
+    with pytest.raises(ValueError, match="positive finite total"):
+        evaluate_competition_candidate(
+            frame,
+            artifact,
+            cv,
+            target_column="target",
+            metric="heldout_rmse",
+            max_rows=100,
+            max_bytes=100000,
+            sample_weight=weights,
+        )
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])

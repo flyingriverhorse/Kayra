@@ -37,6 +37,13 @@ ROW_COUNT_CHANGING_STEP_TYPES = frozenset(
 UNSAFE_BRANCH_STEP_TYPES = SPLITTER_STEP_TYPES | ROW_COUNT_CHANGING_STEP_TYPES
 
 
+def _fold_engineer(steps: list[dict[str, Any]]) -> FeatureEngineer:
+    """Fold adapters discard step metrics, so leave allocation tracing to the caller."""
+    engineer = FeatureEngineer(steps)
+    engineer._start_memory_trace = False
+    return engineer
+
+
 def step_changes_row_count(step: dict[str, Any]) -> bool:
     """Recognize row-changing nodes and optional filtering enabled in their config."""
     return step.get("transformer") in ROW_COUNT_CHANGING_STEP_TYPES or (
@@ -155,7 +162,7 @@ class MergedBranchFoldAdapter:
         """
         self.train_sample_weight_ = prepare_weights(sample_weight, frame_rows(X), self)
         self._validate_payload(X)
-        engineers = [FeatureEngineer(list(steps)) for steps in self._branch_step_lists]
+        engineers = [_fold_engineer(list(steps)) for steps in self._branch_step_lists]
         frames, ys = self._run_branches(engineers, (X, y), fit=True)
         result = self._finalize(frames, ys)
         self._engineers = engineers
@@ -289,7 +296,7 @@ class FeatureEngineerFoldAdapter:
             ValueError: If ``X`` still embeds the configured target column.
         """
         self._validate_payload(X)
-        engineer = FeatureEngineer(self._steps_config)
+        engineer = _fold_engineer(self._steps_config)
         transformed, _metrics = engineer.fit_transform(
             (X, y), sample_weight=sample_weight, target_column=self._target_column
         )

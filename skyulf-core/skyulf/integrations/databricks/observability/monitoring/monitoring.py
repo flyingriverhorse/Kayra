@@ -2,28 +2,21 @@
 
 import json
 from datetime import UTC, datetime
-from functools import partial
 from typing import Any
 
 from ....mlflow.runs.tracking import TrackingConfig, track_run
 from ....mlflow.shared._client import make_tracking_client
-from ...feature_store.monitoring import bind_observation_reader
 from .monitoring_config import MonitorConfig, qualified_name
-from .monitoring_reference import load_monitoring_reference
-from .monitoring_sources import observation_window, read_current_observation, read_labels
+from .monitoring_sources import observation_readers, observation_window
 from .monitoring_store import (
     enroll_monitor,
     initialize_monitoring_store,
-    load_enrolled_models,
+    load_enrolled_configs,
     persist_report,
     result_row,
 )
-from .serving.serving_labels import read_serving_labels, serving_record_keys
-from .serving.serving_observation import (
-    add_serving_report_details,
-    observation_keys,
-    read_serving_observation,
-)
+from .serving.serving_labels import read_serving_labels
+from .serving.serving_observation import add_serving_report_details
 
 
 def observe_model(
@@ -40,25 +33,11 @@ def observe_model(
     performance_only: bool = False,
 ) -> dict:
     """Compare one pinned model and scored population, preserving missing-label semantics."""
-    from .monitoring_metrics import build_monitoring_report  # noqa: PLC0415 - separate computation
+    from .spark.spark_monitoring_metrics import build_spark_monitoring_report  # noqa: PLC0415
+    from .spark.spark_monitoring_reference import load_spark_monitoring_reference  # noqa: PLC0415
 
-    report_builder = build_monitoring_report
-    loader = load_monitoring_reference
-    observation_reader, label_reader = read_current_observation, read_labels
-    if config.execution_engine == "spark":
-        from .spark.spark_monitoring_metrics import build_spark_monitoring_report  # noqa: PLC0415
-        from .spark.spark_monitoring_reference import (  # noqa: PLC0415
-            load_spark_monitoring_reference,
-        )
-        from .spark.spark_monitoring_sources import (  # noqa: PLC0415
-            read_spark_labels,
-            read_spark_observation,
-        )
-
-        loader = load_spark_monitoring_reference
-        observation_reader, label_reader = read_spark_observation, read_spark_labels
-        report_builder = build_spark_monitoring_report
-    artifact, spec, reference, evidence = loader(
+    config.require_spark()
+    artifact, spec, reference, evidence = load_spark_monitoring_reference(
         spark,
         config,
         tracking_uri=tracking_uri,
@@ -79,14 +58,7 @@ def observe_model(
             experiment_name,
         )
     manifest = artifact.manifest
-    observation_reader = bind_observation_reader(observation_reader, config, artifact)
-    keys = observation_keys(config, spec)
-    if config.serving_endpoint:
-        observation_reader = partial(
-            read_serving_observation,
-            artifact=artifact,
-            record_keys=serving_record_keys(config, spec),
-        )
+    observation_reader, label_reader, keys = observation_readers(config, artifact, spec)
     version = evidence["model_version"]
     probabilities = len(manifest.classes) if manifest.classification_probabilities else 0
     current, predictions, observed_evidence, observed_at = observation_reader(
@@ -108,7 +80,7 @@ def observe_model(
             spark, config, keys, spec.target_column, predictions, as_of
         )
     evidence |= observed_evidence | label_evidence | {"as_of": as_of.isoformat()}
-    report = report_builder(
+    report = build_spark_monitoring_report(
         reference,
         current,
         predictions,
@@ -131,6 +103,11 @@ def observe_model(
             spark, namespace, config, artifact, spec, evidence, as_of
         )
         evidence["performance"] = report["performance"]
+        if report["performance"].get("evaluation_failed") and report["status"] == "healthy":
+            report["status"] = "degraded"
+            report.setdefault("notes", []).append(
+                "Performance evaluation failed. Drift measurements remain available."
+            )
     row = result_row(
         config, version, as_of, window_start, window_end, report, evidence, observed_at=observed_at
     )
@@ -184,8 +161,11 @@ def _log_observation(
     """Keep monitoring metrics in their own run rather than changing training evaluation."""
     existing = _finished_observation(row["report_id"], tracking_uri, experiment_name)
     if existing is not None:
-        _record_monitoring_run_link(row, evidence, existing, tracking_uri)
-        return existing
+        run_id, experiment_id = existing
+        _record_monitoring_run_link(
+            row, evidence, run_id, tracking_uri, experiment_id=experiment_id
+        )
+        return run_id
     tracking = TrackingConfig(
         enabled=experiment_name is not None,
         tracking_uri=tracking_uri,
@@ -216,14 +196,20 @@ def _log_observation(
 
 
 def _record_monitoring_run_link(
-    row: dict, evidence: dict, run_id: str | None, tracking_uri: str | None
+    row: dict,
+    evidence: dict,
+    run_id: str | None,
+    tracking_uri: str | None,
+    *,
+    experiment_id: str | None = None,
 ) -> None:
     """Persist only exact experiment identity; unavailable links do not invalidate metrics."""
     if run_id is None:
         return
     try:
-        info = make_tracking_client(tracking_uri).get_run(run_id).info
-        evidence["monitoring_experiment_id"] = str(info.experiment_id)
+        if experiment_id is None:
+            experiment_id = make_tracking_client(tracking_uri).get_run(run_id).info.experiment_id
+        evidence["monitoring_experiment_id"] = str(experiment_id)
         evidence["monitoring_link_status"] = "recorded"
     except Exception as exc:  # noqa: BLE001 - optional navigation evidence is best effort
         evidence["monitoring_link_status"] = f"unavailable:{type(exc).__name__}"
@@ -232,8 +218,8 @@ def _record_monitoring_run_link(
 
 def _finished_observation(
     report_id: str, tracking_uri: str | None, experiment_name: str | None
-) -> str | None:
-    """Reuse completed evidence on serialized job retries, including after a Delta write failure."""
+) -> tuple[str, str] | None:
+    """Reuse a completed run and the exact experiment to which the retry search is scoped."""
     if experiment_name is None:
         return None
     client = make_tracking_client(tracking_uri)
@@ -245,7 +231,7 @@ def _finished_observation(
         filter_string=f"tags.`skyulf.monitoring.report` = '{report_id}' AND attributes.status = 'FINISHED'",
         max_results=1,
     )
-    return runs[0].info.run_id if runs else None
+    return (runs[0].info.run_id, experiment.experiment_id) if runs else None
 
 
 def run_monitoring(
@@ -268,7 +254,7 @@ def run_monitoring(
     start, end = observation_window(as_of, window_start, window_end)
     as_of = as_of.astimezone(UTC)
     if models is None:
-        configs = _model_configs(load_enrolled_models(spark, namespace))
+        configs = load_enrolled_configs(spark, namespace)
     else:
         configs = _model_configs(models)
         if enroll_models:
@@ -305,6 +291,9 @@ def _model_configs(models: list[dict]) -> list[MonitorConfig]:
     configs = [MonitorConfig.from_dict(model) for model in models]
     if len({config.monitor_id for config in configs}) != len(configs):
         raise ValueError("Monitoring configuration contains duplicate model identities.")
+    for config in configs:
+        if config.enabled:
+            config.require_spark()
     return configs
 
 

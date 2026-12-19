@@ -79,15 +79,58 @@ def test_maintenance_metadata_is_ignored_but_unreceipted_writes_fail():
         receipt_index([receipt, maintenance | {"operation": "DELETE", "userMetadata": None}])
 
 
-def test_late_labels_do_not_move_prediction_snapshot_past_window(monkeypatch):
-    """Later prediction replacement cannot erase the population selected for an earlier window."""
-    import pandas as pd
+def test_window_counts_maintenance_before_filtering_receipts(monkeypatch):
+    """Maintenance contributes to the Delta history transfer budget even without receipts."""
+    from dataclasses import replace
 
     from skyulf.integrations.databricks.observability.monitoring import (
         monitoring_sources as sources,
     )
     from skyulf.integrations.databricks.observability.monitoring.monitoring_config import (
         MonitorConfig,
+    )
+
+    config = MonitorConfig(
+        environment="test",
+        project="history",
+        model_name="a.b.model",
+        model_version="1",
+        source_table="a.b.source",
+        prediction_table="a.b.predictions",
+        execution_engine="spark",
+        reference_namespace="a.b",
+    )
+    end = datetime(2026, 10, 1, tzinfo=UTC)
+    start = end - timedelta(days=1)
+    functions = Mock()
+    functions.col.return_value = start
+    functions.lit.side_effect = lambda value: value
+    monkeypatch.setattr(sources, "importlib", Mock(import_module=Mock(return_value=functions)))
+    history = Mock()
+    monkeypatch.setattr(sources, "history", history)
+    ordered = history.return_value.where.return_value.select.return_value.orderBy.return_value
+    rows = [{"version": i, "operation": "OPTIMIZE", "userMetadata": None} for i in range(101)]
+    ordered.limit.return_value.collect.side_effect = [rows[:100], rows, rows, rows]
+
+    spark = Mock()
+    assert sources.window_receipts(spark, config, start, end) == {}
+    ordered.limit.assert_called_once_with(101)
+    with pytest.raises(ValueError, match="exceeds max_batches"):
+        sources.window_receipts(spark, config, start, end)
+    assert sources.window_receipts(spark, replace(config, max_batches=101), start, end) == {}
+    ordered.limit.assert_called_with(102)
+    override = replace(config, thresholds={"monitor_max_batches": 101})
+    assert sources.window_receipts(spark, override, start, end) == {}
+    ordered.limit.assert_called_with(102)
+
+
+def test_late_labels_do_not_move_prediction_snapshot_past_window(monkeypatch):
+    """Later prediction replacement cannot erase the population selected for an earlier window."""
+    from skyulf.integrations.databricks.observability.monitoring.monitoring_config import (
+        MonitorConfig,
+    )
+    from skyulf.integrations.databricks.observability.monitoring.spark import (
+        spark_monitoring_sources as sources,
     )
 
     end = datetime(2026, 10, 1, tzinfo=UTC)
@@ -98,21 +141,19 @@ def test_late_labels_do_not_move_prediction_snapshot_past_window(monkeypatch):
     monkeypatch.setattr(sources, "read_snapshot", lambda *args: Mock())
     monkeypatch.setattr(sources, "model_predictions", lambda *args: Mock(columns=[]))
     monkeypatch.setattr(sources.importlib, "import_module", lambda name: Mock())
-    monkeypatch.setattr(
-        sources, "bounded_frame", lambda *args: pd.DataFrame(columns=["id", "run_id", "prediction"])
-    )
-    monkeypatch.setattr(
-        sources, "_read_matching_features", lambda *args: (pd.DataFrame(), [], None)
-    )
+    monkeypatch.setattr(sources, "require_unique_keys", Mock())
+    monkeypatch.setattr(sources, "_matching_features", lambda *args: (Mock(), []))
     config = MonitorConfig(
         environment="test",
         project="history",
+        execution_engine="spark",
+        reference_namespace="a.b",
         model_name="a.b.model",
         model_version="1",
         source_table="a.b.source",
         prediction_table="a.b.predictions",
     )
-    sources.read_current_observation(
+    sources.read_spark_observation(
         Mock(),
         config,
         "1",

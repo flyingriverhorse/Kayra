@@ -11,7 +11,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ..core.portable_state import _bad_constant, _unique_object
 from ._manifest import ColumnSpec, checksum
 from ._model_set_manifest import (
     ComponentFile,
@@ -26,6 +25,7 @@ from ._model_set_manifest import (
     validate_components,
     validate_keys,
 )
+from ._storage import parse_manifest
 from .fitted_pipeline import load_pipeline, read_bounded_artifact
 from .pipeline_scoring import scoring_output_schema
 
@@ -221,9 +221,7 @@ def _copy_components(
 def _read_manifest(source: Path) -> ModelSetManifest:
     """Reject duplicate keys and nonfinite JSON before strict schema parsing."""
     metadata = read_bounded_artifact(source / "manifest.json", _MAX_MANIFEST_BYTES)
-    document = json.loads(metadata, object_pairs_hook=_unique_object, parse_constant=_bad_constant)
-    if type(document) is not dict or type(document.get("format_version")) is not int:
-        raise ValueError("Invalid model set format_version.")
+    parse_manifest(metadata, "model set")
     manifest = ModelSetManifest.model_validate_json(metadata)
     if manifest_digest(manifest) != manifest.set_sha256:
         raise ValueError("Model set manifest digest mismatch.")

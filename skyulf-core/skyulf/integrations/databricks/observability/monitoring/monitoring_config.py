@@ -4,9 +4,11 @@ import json
 import math
 import re
 from dataclasses import asdict, dataclass, fields
+from datetime import datetime
 from typing import Any, Self
 
 from skyulf.profiling._drift_settings import (
+    MAX_MONITOR_BATCHES,
     MAX_MONITOR_BYTES,
     MAX_MONITOR_ROWS,
     merge_drift_settings,
@@ -33,6 +35,13 @@ def store_namespace(catalog: str, schema: str) -> str:
     return f"{catalog}.{schema}"
 
 
+def validate_monitor_scope(environment: str, project: str) -> None:
+    """Require the same unambiguous routing keys for inventory reads and enrollments."""
+    for value in (environment, project):
+        if type(value) is not str or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", value):
+            raise ValueError("Monitoring environment/project must be bounded identifiers.")
+
+
 def json_digest(value: Any) -> str:
     """Fingerprint finite configuration and evidence without process-specific values."""
     return finite_json_digest(value)
@@ -42,10 +51,9 @@ def json_digest(value: Any) -> str:
 class MonitorConfig:
     """Enroll a model with independent source, result and registry locations.
 
-    ``max_rows`` and ``max_bytes`` bound local (pandas) materialization. Their
-    defaults are per-observation budgets, while MAX_MONITOR_* are safety ceilings.
-    Spark readers keep observations distributed and do not apply these row/byte
-    caps; bounded metadata and training-reference preparation have separate limits.
+    Spark keeps observation rows distributed and bounds prediction history with
+    ``max_batches``. The local engine marker and driver budgets are retained only
+    for interpreting historical inventory payloads without changing their digests.
     """
 
     environment: str
@@ -73,9 +81,7 @@ class MonitorConfig:
 
     def __post_init__(self) -> None:
         """Reject ambiguous or unbounded work before registry and Spark access."""
-        for value in (self.environment, self.project):
-            if type(value) is not str or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", value):
-                raise ValueError("Monitoring environment/project must be bounded identifiers.")
+        validate_monitor_scope(self.environment, self.project)
         for value in (self.model_name, self.source_table, self.prediction_table):
             qualified_name(value)
         _validate_selection(self.model_version, self.model_alias)
@@ -83,12 +89,24 @@ class MonitorConfig:
         _validate_thresholds(self.thresholds)
         _apply_budget_overrides(self)
         _validate_budgets(self)
+        # Validate the SDK history limit before applying the project override.
+        if self.thresholds and "monitor_max_batches" in self.thresholds:
+            object.__setattr__(self, "max_batches", self.thresholds["monitor_max_batches"])
         _validate_model_set(self)
         _validate_performance_enrollment(self)
         _validate_execution(self)
         _validate_serving(self)
         if type(self.enabled) is not bool:
             raise ValueError("Monitoring enabled must be a boolean.")
+
+    def require_spark(self) -> None:
+        """Prevent legacy inventory entries from silently changing execution or identity."""
+        if self.execution_engine != "spark":
+            raise ValueError(
+                f"Local monitoring was removed for {self.model_name}. "
+                "Please re-enroll with Spark (execution_engine='spark') and an explicit "
+                "reference_namespace, then prepare the training reference."
+            )
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> Self:
@@ -123,6 +141,26 @@ class MonitorConfig:
         if self.serving_endpoint is None:
             payload.pop("serving_endpoint")
         return payload
+
+
+def observation_references(
+    namespace: str, configs: list[MonitorConfig], start: datetime, end: datetime
+) -> dict[str, Any]:
+    """Bind reporting and retraining to the exact observation windows in component order."""
+    references = [
+        {
+            "status": "ready",
+            "namespace": namespace,
+            "monitor_id": config.monitor_id,
+            "config_digest": json_digest(config.payload()),
+            "window_start": start.isoformat(),
+            "window_end": end.isoformat(),
+        }
+        for config in configs
+    ]
+    return (
+        references[0] if len(references) == 1 else {"status": "ready", "observations": references}
+    )
 
 
 def _validate_serving(config: MonitorConfig) -> None:
@@ -174,11 +212,11 @@ def _validate_label_source(table: str | None, available: str | None) -> None:
 
 
 def _validate_budgets(config: MonitorConfig) -> None:
-    """Cap driver materialization and the number of scoring snapshots replayed."""
+    """Validate legacy budget metadata and bound Spark history replay."""
     for name, maximum in (
         ("max_rows", MAX_MONITOR_ROWS),
         ("max_bytes", MAX_MONITOR_BYTES),
-        ("max_batches", 1000),
+        ("max_batches", MAX_MONITOR_BATCHES),
     ):
         value = getattr(config, name)
         if type(value) is not int or not 1 <= value <= maximum:
@@ -194,7 +232,7 @@ def _validate_thresholds(value: dict[str, Any] | None) -> None:
 
 
 def _apply_budget_overrides(config: MonitorConfig) -> None:
-    """Apply explicitly requested driver budgets only to the in-memory reader."""
+    """Reconstruct legacy driver budgets for saved inventory digest checks only."""
     if config.execution_engine != "local":
         return
     for key in ("max_rows", "max_bytes"):
@@ -237,7 +275,7 @@ def parse_drift_thresholds(value: str) -> dict[str, Any]:
 def parse_performance_policies(value: str) -> dict[str, dict]:
     """Validate every named model policy before any model writes predictions."""
     try:
-        policies = json.loads(value, object_pairs_hook=_unique_json_object)
+        policies = json.loads(value, object_pairs_hook=unique_json_object)
     except (TypeError, ValueError) as error:
         raise ValueError("monitoring_performance_policies must be a JSON object.") from error
     if type(policies) is not dict:
@@ -250,12 +288,16 @@ def parse_performance_policies(value: str) -> dict[str, dict]:
     return policies
 
 
-def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    """Reject duplicate policy fields and model keys before JSON discards them."""
+def unique_json_object(
+    pairs: list[tuple[str, Any]],
+    *,
+    message: str = "Duplicate monitoring performance policy JSON key.",
+) -> dict[str, Any]:
+    """Reject duplicate policy, identity and model keys before JSON discards them."""
     result = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError("Duplicate monitoring performance policy JSON key.")
+            raise ValueError(message)
         result[key] = value
     return result
 

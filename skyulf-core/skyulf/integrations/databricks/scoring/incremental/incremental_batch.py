@@ -9,11 +9,7 @@ from typing import Any
 
 import pandas as pd
 
-from skyulf.integrations.databricks.shared._frames import (  # noqa: F401 - bounded_frame re-export
-    bounded_frame,
-    frame_bytes,
-    output_scalar,
-)
+from skyulf.integrations.databricks.shared._frames import bounded_frame
 
 from .....inference.fitted_pipeline import FittedPipelineArtifact
 from .....inference.pipeline_scoring import scoring_counts
@@ -37,13 +33,17 @@ from ...feature_store.scoring import (
     validate_feature_source,
 )
 from ...shared._contracts import PREDICTION_METADATA_COLUMNS, column_name, table_name
+from ..batch.batch import join_prediction_period
+from ..batch.frame_batch import keyed_predictions, prediction_records
 from ..batch.spark_scoring import (
     DistributedRows,
     read_distributed_rows,
+    reject_published_keys,
     score_distributed_single,
     validate_prepared_spark,
 )
 from ..publish import check_target
+from ..shared.prediction_output import align_prediction_output, stamp_identity
 from ..workflow import PreparedWorkflow, WorkflowConfig
 from .history import history_receipt, incremental_history
 from .initial_scoring import (
@@ -228,15 +228,7 @@ def run_incremental_batch(
             bridge, coverage = _incremental_prediction_bridge(
                 spark, prepared, frame, inputs, output_names, record_key_columns, target
             )
-        output = (
-            bridge.join(
-                selected.select(*record_key_columns, period_column),
-                on=list(record_key_columns),
-                how="inner",
-            )
-            if period_column is not None
-            else bridge
-        )
+        output = join_prediction_period(bridge, selected, record_key_columns, period_column)
         run_input, digest, manifest = _incremental_manifest(
             prepared,
             source_id,
@@ -443,11 +435,7 @@ def _recover_incremental_batch(
         bridge, coverage = _incremental_prediction_bridge(
             spark, prepared, frame, inputs, output_names, keys, target, replacing=True
         )
-    output = (
-        bridge.join(selected.select(*keys, period), on=list(keys), how="inner")
-        if period is not None
-        else bridge
-    )
+    output = join_prediction_period(bridge, selected, keys, period)
     fields = (
         history_receipt(temporal_session) | coverage | recovery_receipt_fields(request) | initial
     )
@@ -626,31 +614,14 @@ def _incremental_prediction_bridge(
     )
     if list(predicted.columns) != list(output_names) or len(predicted) != len(frame):
         raise ValueError("Local prediction schema or row count differs from the model contract.")
-    bridge_frame = pd.concat(
-        [
-            frame.loc[:, list(record_key_columns)].reset_index(drop=True),
-            predicted.reset_index(drop=True),
-        ],
-        axis=1,
+    bridge_frame = keyed_predictions(
+        frame, predicted, record_key_columns, prepared.config.source.max_bytes
     )
-    if frame_bytes(bridge_frame) > prepared.config.source.max_bytes:
-        raise ValueError("Prediction result exceeds max_bytes.")
-    bridge_columns = (*record_key_columns, *output_names)
     bridge = spark.createDataFrame(
-        [
-            tuple(output_scalar(value) for value in row)
-            for row in bridge_frame.itertuples(index=False, name=None)
-        ],
-        schema=target.select(*bridge_columns).schema,
+        prediction_records(bridge_frame),
+        schema=target.select(*record_key_columns, *output_names).schema,
     )
-    if (
-        not replacing
-        and bridge.select(*record_key_columns)
-        .join(target.select(*record_key_columns), on=list(record_key_columns), how="left_semi")
-        .limit(1)
-        .count()
-    ):
-        raise BatchConflictError("Source key already has a published prediction.")
+    reject_published_keys(bridge, target, record_key_columns, replacing=replacing)
     return bridge, scoring_counts(predicted)
 
 
@@ -716,17 +687,8 @@ def _complete_incremental_output(
     frame: pd.DataFrame | DistributedRows,
 ) -> Any:
     """Attach model identity and validate final prediction schema and row membership."""
-    for name, value in (
-        ("run_id", digest),
-        ("model_name", config.model.name),
-        ("model_version", config.model.version),
-    ):
-        output = output.withColumn(name, functions.lit(value))
-    if {field.name: field.dataType for field in output.schema} != {
-        field.name: field.dataType for field in target.schema
-    }:
-        raise ValueError("Prediction output schema must match the Delta target exactly.")
-    output = output.select(*target.columns)
+    output = stamp_identity(output, functions, digest, config.model.name, config.model.version)
+    output = align_prediction_output(output, target)
     if output.count() != len(frame):
         raise ValueError("Prediction keys do not match source rows.")
     return output

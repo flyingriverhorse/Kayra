@@ -1,6 +1,5 @@
 """Pinned multi-target training across independent Databricks notebook tasks."""
 
-import hashlib
 import json
 from contextlib import suppress
 from dataclasses import asdict, replace
@@ -14,9 +13,11 @@ from ....mlflow.lifecycle.validation import ModelComparisonReport
 from ...lifecycle._lifecycle_state import LifecycleContext, LifecyclePhaseResult, PhaseStore
 from ...model_sets.model_set_project import package_training_model_set, project_endpoints
 from ...model_sets.model_set_release import pin_model_set_baseline
+from ...observability.charts.evaluation_chart_data import branch_chart_settings, chart_settings
 from ...observability.monitoring.monitoring_registration import monitoring_destination
 from ...training.branches import (
     BranchTrainingResult,
+    branch_plan_digest,
     branch_training_payload,
     log_progress,
     prepare_training_branches,
@@ -31,23 +32,22 @@ from ..lifecycle.lifecycle_tasks import record_phase_failure, validate_active_ph
 from ..shared.reference_mutations import phase_reference_mutation, prepare_reference_mutations
 
 
-def _training_request(spark: Any, configs: dict, settings: dict | None) -> dict:
+def _training_request(spark: Any, configs: dict, settings: dict | None, base: dict) -> dict:
     """Capture all source versions, baselines and recipes before any branch runs."""
     champions = None
-    base = next(iter(configs.values()))
     if settings is not None:
         settings, champions = pin_model_set_baseline(settings, configs, project_endpoints(base))
     branches = prepare_training_branches(spark, configs, champion_versions=champions)
     plan = branch_training_payload(branches)
-    digest = hashlib.sha256(
-        json.dumps(
-            plan,
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=False,
-        ).encode()
-    ).hexdigest()
-    return {"branch_plan": plan, "plan_sha256": digest, "settings": settings}
+    return {"branch_plan": plan, "plan_sha256": branch_plan_digest(plan), "settings": settings}
+
+
+def _freeze_branch_charts(request: dict, configs: dict) -> None:
+    """Capture individual sample budgets and enable reporting when any branch opts in."""
+    charts = {name: config.get("evaluation_charts") for name, config in configs.items()}
+    request["branch_charts"] = charts
+    enabled = any(chart_settings(value) is not None for value in charts.values())
+    request["config"] = {**request["config"], "evaluation_charts": {"enabled": enabled}}
 
 
 def initialize_branch_training(
@@ -62,6 +62,7 @@ def initialize_branch_training(
     action: str = "train",
     operator_values: dict | None = None,
     score_handoff: str = "disabled",
+    shared_config: dict | None = None,
 ) -> LifecyclePhaseResult:
     """Create one invocation that freezes branch policy or an explicit set operation."""
     context.validate()
@@ -71,7 +72,7 @@ def initialize_branch_training(
         raise ValueError("score_handoff must be disabled or after_alias_change.")
     if score_handoff == "after_alias_change" and settings is None:
         raise ValueError("Enable a model set before requesting score handoff.")
-    base = next(iter(configs.values()))
+    base = shared_config if shared_config is not None else next(iter(configs.values()))
     request: dict[str, Any] = {
         "version": 1,
         "context": context.identity(),
@@ -84,7 +85,8 @@ def initialize_branch_training(
         "score_handoff": score_handoff,
     }
     if action == "train":
-        request.update(_training_request(spark, configs, settings))
+        request.update(_training_request(spark, configs, settings, base))
+        _freeze_branch_charts(request, configs)
     prepare_reference_mutations(spark, monitoring_destination(operator_values or {}))
     store = PhaseStore(tracking_uri, context)
     _create_parent(store, request, experiment_name)
@@ -193,7 +195,7 @@ def run_branch_training(
                 digest=store.request["plan_sha256"],
                 path=Path(directory) / "model",
                 experiment_name=store.request["experiment_name"],
-                evaluation_charts=store.request["config"].get("evaluation_charts"),
+                evaluation_charts=branch_chart_settings(store.request, name),
                 **project_endpoints(store.request["config"]),
             )
         return store.complete(phase, {"name": name, **asdict(result)}, reference)

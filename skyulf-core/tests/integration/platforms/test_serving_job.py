@@ -103,6 +103,9 @@ def test_bootstrap_evidence_is_persisted_before_traffic_mutation(api, job):
     advance.side_effect = lambda *args, **kwargs: events.append("advance") or result
     output = api.run_daily_rollout(None, settings, client=Mock(), registry_client=Mock())
     assert events == ["saved", "advance"]
+    store.load.assert_called_once_with()
+    assert api.reconcile_rollout.call_args.kwargs["expected_receipt"] == store.load.return_value
+    assert advance.call_args.kwargs["expected_receipt"] == store.load.return_value
     assert output["state"]["challenger_percentage"] == 0
     producer.assert_called_once()
     promote.assert_not_called()

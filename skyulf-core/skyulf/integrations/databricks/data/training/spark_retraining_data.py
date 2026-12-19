@@ -14,7 +14,6 @@ import pandas as pd
 from skyulf.engines.spark_engine import normalize_spark_decimals
 
 from ...feature_store.training import enrich_training_source, pin_training_lookup
-from ...jobs.lifecycle.lifecycle_tasks import phase_training_spec
 from ...lifecycle.workflow import resolve_training_spec
 from ...observability.monitoring.spark.spark_monitoring_reference import (
     load_spark_reference_populations,
@@ -26,13 +25,13 @@ from ...training.fitting.candidate import (
     partition_training_rows,
     sample_training_source,
     training_numeric_columns,
-    training_spec_payload,
 )
 from ...training.weights.weights import extract_training_weights
 from ..delta_io.delta import source_table_identity
 from .retraining_data import (
     comparison_spec,
     filter_weight_columns,
+    restore_retraining_spec,
     scalar_identity,
     validate_compatible_specs,
 )
@@ -323,8 +322,27 @@ def _read_source(spark: Any, spec: TrainingSpec) -> Any:
 def _counts(frame: Any, columns: list[str]) -> Any:
     """Hash only feature-target values on executors and retain duplicate multiplicity."""
     functions = _functions()
-    digest = functions.udf(lambda row: _row_hash(tuple(row)), "string")
-    return frame.select(digest(functions.struct(*columns)).alias("hash")).groupBy("hash").count()
+    # TimestampType reaches Python as the worker's local wall time. Transfer instants
+    # as integer microseconds instead. TimestampNTZType already carries wall time.
+    fields = list(columns)
+    instants = []
+    schema = frame.schema
+    for index, name in enumerate(columns):
+        if schema[name].dataType.typeName() == "timestamp":
+            fields[index] = functions.unix_micros(name).alias(name)
+            instants.append(index)
+
+    def hash_row(row):
+        """Keep the original UTC worker's naive datetime encoding for freshness evidence."""
+        values = list(row)
+        for index in instants:
+            instant = instant_from_microseconds(values[index])
+            if instant is not None:
+                values[index] = instant.replace(tzinfo=None)
+        return _row_hash(values)
+
+    digest = functions.udf(hash_row if instants else _row_hash, "string")
+    return frame.select(digest(functions.struct(*fields)).alias("hash")).groupBy("hash").count()
 
 
 def _content_digest(counts: Any, columns: list[str]) -> str:
@@ -416,6 +434,7 @@ def assess_spark_training_data(spark: Any, monitor: Any, workflow: dict, now: da
         monitor,
         tracking_uri=workflow.get("tracking_uri", "databricks"),
         registry_uri=workflow.get("registry_uri", "databricks-uc"),
+        include_model_metadata=False,
     )
     engine = workflow["engine"]
     if engine != artifact.manifest.fitted_engine:
@@ -425,9 +444,8 @@ def assess_spark_training_data(spark: Any, monitor: Any, workflow: dict, now: da
         raise ValueError("Training source physical identity differs from the prepared reference.")
     current = resolve_training_spec(spark, workflow, now)
     validate_compatible_specs(saved, current)
-    current = phase_training_spec(
-        training_spec_payload(current, engine),
-        workflow.get("pipeline", {}).get("project_python_source"),
+    current = restore_retraining_spec(
+        current, workflow.get("pipeline", {}).get("project_python_source")
     )
     _require_supported_recipe(current)
     _require_supported_recipe(

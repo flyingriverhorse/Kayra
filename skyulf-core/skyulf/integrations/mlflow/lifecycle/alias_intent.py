@@ -81,8 +81,16 @@ def write_alias_intent(
         raise ValueError("Alias transaction would exceed the 50-tag model-version limit.")
     for key in (set(existing) & reserved) - set(values):
         client.delete_model_version_tag(name, version, key)
+    # Always publish the manifest last, even on retry, to require version write access.
     for key, value in values.items():
-        client.set_model_version_tag(name, version, key, value)
-    stored = read_alias_intent(client.get_model_version(name, version).tags or {})
-    if stored != payload:
+        if key == _MANIFEST or existing.get(key) != value:
+            client.set_model_version_tag(name, version, key, value)
+    tags = client.get_model_version(name, version).tags or {}
+    _verify_intent(tags, reserved, values, payload)
+
+
+def _verify_intent(tags: dict, reserved: set[str], values: dict, payload: dict) -> None:
+    """Verify reused and written slots together, including deletion of stale chunks."""
+    stored = read_alias_intent(tags)
+    if stored != payload or {key: tags[key] for key in reserved & tags.keys()} != values:
         raise ValueError("Alias recovery intent was not durably verified.")

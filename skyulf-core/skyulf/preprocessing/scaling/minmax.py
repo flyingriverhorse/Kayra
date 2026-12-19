@@ -17,13 +17,11 @@ from .._artifacts import MinMaxScalerArtifact
 from .._fitted_validation import _columns, _fields, fitted_columns
 from .._helpers import (
     decimal_columns_to_float,
-    promote_configured_columns_to_float64,
     resolve_valid_columns,
 )
-from .._schema import SkyulfSchema
-from ..base import BaseApplier, BaseCalculator, apply_method, fit_method
-from ..dispatcher import apply_dual_engine, fit_dual_engine
-from ._common import _select_subset_pandas, _select_subset_polars, validate_scaling_range
+from ..base import BaseApplier, apply_method, fit_method
+from ..dispatcher import apply_dual_engine
+from ._common import _ScalerCalculator, fit_scaler, validate_scaling_range
 
 
 class MinMaxScalerApplier(BaseApplier):
@@ -105,38 +103,13 @@ class MinMaxScalerApplier(BaseApplier):
     params={"feature_range": [0, 1], "clip": False, "columns": []},
     learns_from_data=True,
 )
-class MinMaxScalerCalculator(BaseCalculator):
+class MinMaxScalerCalculator(_ScalerCalculator):
     """Fit scale/offset statistics that map the data into ``feature_range``."""
-
-    def infer_output_schema(
-        self, input_schema: SkyulfSchema, config: dict[str, Any]
-    ) -> SkyulfSchema:
-        """Return a schema with transformed columns promoted to ``float64``."""
-        return promote_configured_columns_to_float64(input_schema, config)
 
     @fit_method
     def fit(self, X: Any, _y: Any, config: dict[str, Any]) -> MinMaxScalerArtifact:  # pylint: disable=arguments-differ
         """Dispatch the fit to the active engine and return the scaler-statistics artifact."""
-        if user_picked_no_columns(config):
-            return cast(MinMaxScalerArtifact, {})
-        return cast(
-            MinMaxScalerArtifact,
-            fit_dual_engine(X, config, {"polars": self._fit_polars, "pandas": self._fit_pandas}),
-        )
-
-    @staticmethod
-    def _fit_polars(X: Any, _y: Any, config: dict[str, Any]) -> dict[str, Any]:
-        cols, X_subset = _select_subset_polars(X, config)
-        if not cols:
-            return {}
-        return _fit_minmax(X_subset, cols, config)
-
-    @staticmethod
-    def _fit_pandas(X: Any, _y: Any, config: dict[str, Any]) -> dict[str, Any]:
-        cols, X_subset = _select_subset_pandas(X, config)
-        if not cols:
-            return {}
-        return _fit_minmax(X_subset, cols, config)
+        return cast(MinMaxScalerArtifact, fit_scaler(X, config, _fit_minmax))
 
 
 def _fit_minmax(X_subset: Any, cols: list[str], config: dict[str, Any]) -> dict[str, Any]:

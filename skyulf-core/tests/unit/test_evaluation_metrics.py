@@ -1,5 +1,7 @@
 """Tests for skyulf.modeling._evaluation.metrics — verified against sklearn/hand-computed values."""
 
+from unittest.mock import Mock
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -43,6 +45,24 @@ def multiclass_data():
     return model, X, y
 
 
+def test_weighted_metrics_share_one_class_count_pass(monkeypatch, multiclass_data):
+    """Computing precision, recall and F1 independently would count every class three times."""
+    model, X, y = multiclass_data
+    predicted = model.predict(X)
+    predicted[:15] = 0
+    expected = metrics_mod.sklearn_metrics.precision_recall_fscore_support(
+        y, predicted, average="weighted", zero_division=0
+    )
+    count = Mock(wraps=metrics_mod.sklearn_metrics.precision_recall_fscore_support)
+    monkeypatch.setattr(metrics_mod.sklearn_metrics, "precision_recall_fscore_support", count)
+    result = calculate_classification_metrics(model, X, y, predictions=predicted)
+    count.assert_called_once()
+    assert (
+        tuple(result[key] for key in ("precision_weighted", "recall_weighted", "f1_weighted"))
+        == expected[:3]
+    )
+
+
 def test_classification_metrics_accuracy_matches_sklearn(binary_data):
     """Accuracy metric must equal sklearn's accuracy_score on the same predictions."""
     model, X, y = binary_data
@@ -57,6 +77,19 @@ def test_classification_metrics_f1_weighted_matches_sklearn(binary_data):
     metrics = calculate_classification_metrics(model, X, y)
     expected = f1_score(y, model.predict(X), average="weighted", zero_division=0)
     assert metrics["f1_weighted"] == pytest.approx(expected)
+
+
+def test_binary_metrics_share_one_positive_class_pass(monkeypatch):
+    """The model's second class defines all three scores, including reversed string labels."""
+    y = np.array(["yes", "yes", "yes", "no", "no"])
+    predictions = np.array(["no", "no", "yes", "yes", "no"])
+    model = Mock(classes_=np.array(["yes", "no"]))
+    count = Mock(wraps=metrics_mod.sklearn_metrics.precision_recall_fscore_support)
+    monkeypatch.setattr(metrics_mod.sklearn_metrics, "precision_recall_fscore_support", count)
+    result = {}
+    metrics_mod._add_binary_unweighted_metrics(result, model, y, predictions)
+    count.assert_called_once()
+    assert result == {"precision": 1 / 3, "recall": 1 / 2, "f1": 2 / 5}
 
 
 def test_classification_metrics_binary_adds_unweighted_variants(binary_data):
@@ -119,11 +152,37 @@ def test_classification_metrics_multiclass_has_ovr_and_ovo_variants(multiclass_d
     """Multiclass predictions should produce OVR/OVO roc_auc variants, not binary keys."""
     model, X, y = multiclass_data
     metrics = calculate_classification_metrics(model, X, y)
-    assert "roc_auc_ovr" in metrics
-    assert "roc_auc_ovo" in metrics
-    assert "roc_auc_ovr_weighted" in metrics
-    assert "roc_auc_ovo_weighted" in metrics
-    assert "roc_auc" not in metrics
+    assert [key for key in metrics if key.startswith("roc_auc")] == [
+        "roc_auc_ovr_weighted",
+        "roc_auc_weighted",
+        "roc_auc_ovr",
+        "roc_auc_ovo",
+        "roc_auc_ovo_weighted",
+    ]
+    assert metrics["roc_auc_weighted"] == metrics["roc_auc_ovr_weighted"]
+
+
+def test_multiclass_weighted_ovr_failure_omits_its_alias_only(monkeypatch, multiclass_data):
+    """A failed weighted OVR must leave other ROC variants and PR-AUC available."""
+    model, X, y = multiclass_data
+
+    def selective_score(*args, **kwargs):
+        """Simulate a scorer that rejects only weighted one-vs-rest."""
+        if kwargs["multi_class"] == "ovr" and kwargs["average"] == "weighted":
+            raise ValueError("weighted OVR unavailable")
+        return roc_auc_score(*args, **kwargs)
+
+    monkeypatch.setattr(metrics_mod, "roc_auc_score", selective_score)
+    omitted = {}
+    metrics = calculate_classification_metrics(model, X, y, omitted_metrics=omitted)
+    assert omitted == {"roc_auc_ovr_weighted": "weighted OVR unavailable"}
+    assert "roc_auc_ovr_weighted" not in metrics and "roc_auc_weighted" not in metrics
+    assert {
+        "roc_auc_ovr",
+        "roc_auc_ovo",
+        "roc_auc_ovo_weighted",
+        "pr_auc_weighted",
+    } <= metrics.keys()
 
 
 def test_classification_metrics_multiclass_survives_fold_missing_a_trained_class(multiclass_data):
@@ -354,19 +413,23 @@ def test_regression_metrics_mse_matches_sklearn():
 
 
 def test_binary_unweighted_metrics_exception_is_swallowed(monkeypatch, binary_data):
-    """If precision_score raises for the binary block, precision/recall/f1 must be absent."""
+    """A failed shared pass must still retain each independently available binary metric."""
     model, X, y = binary_data
-    original = metrics_mod.precision_score
+    combined = metrics_mod.sklearn_metrics.precision_recall_fscore_support
 
-    def flaky(y_true, y_pred, average="binary", **kwargs):
-        if average == "binary":
+    def flaky(*args, **kwargs):
+        """Simulate a failure specific to the positive class."""
+        if kwargs["average"] == "binary":
             raise ValueError("boom")
-        return original(y_true, y_pred, average=average, **kwargs)
+        return combined(*args, **kwargs)
 
-    monkeypatch.setattr(metrics_mod, "precision_score", flaky)
-    result = calculate_classification_metrics(model, X, y)
+    monkeypatch.setattr(metrics_mod.sklearn_metrics, "precision_recall_fscore_support", flaky)
+    monkeypatch.setattr(metrics_mod, "precision_score", Mock(side_effect=ValueError("boom")))
+    omitted = {}
+    result = calculate_classification_metrics(model, X, y, omitted_metrics=omitted)
     assert "precision" not in result
-    assert "precision_weighted" in result
+    assert omitted == {"precision": "boom"}
+    assert {"precision_weighted", "recall", "f1"} <= result.keys()
 
 
 def test_geometric_mean_score_exception_is_swallowed(monkeypatch, binary_data):

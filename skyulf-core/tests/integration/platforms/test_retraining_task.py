@@ -449,6 +449,21 @@ def test_check_notebook_publishes_boolean_without_submission(monkeypatch, status
     assert result["status"] == status
 
 
+def test_check_withholds_ready_flag_if_evidence_write_fails(monkeypatch):
+    """A failed write must not trigger training with missing evidence."""
+    from skyulf.integrations.databricks.jobs.lifecycle import retraining_task
+
+    monkeypatch.setattr(retraining_task, "_run_enabled", Mock(return_value={"status": "ready"}))
+    dbutils = Mock()
+    dbutils.widgets.getAll.return_value = {"on_drift": "retrain"}
+    dbutils.jobs.taskValues.set.side_effect = RuntimeError("store failed")
+    with pytest.raises(RuntimeError, match="store failed"):
+        retraining_task.run_retraining_check_notebook(Mock(), dbutils)
+    dbutils.jobs.taskValues.set.assert_called_once_with(
+        key="retraining_check", value={"status": "ready"}
+    )
+
+
 def test_disabled_check_publishes_false_without_cloud_work(monkeypatch):
     """Disabled automation must visibly take the false branch without remote reads."""
     from skyulf.integrations.databricks.jobs.lifecycle import retraining_task

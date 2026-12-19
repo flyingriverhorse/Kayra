@@ -7,6 +7,8 @@ from unittest.mock import Mock
 import pytest
 from test_monitoring_registration import settings, workflow
 
+from skyulf.integrations.databricks.jobs.monitoring import spark_monitoring_job
+
 
 def test_development_monitoring_tasks_exit_before_reading_models_or_tables(monkeypatch):
     """Direct notebook retries in dev must not access the central monitoring store."""
@@ -22,7 +24,7 @@ def test_development_monitoring_tasks_exit_before_reading_models_or_tables(monke
         monitoring_deployment_mode="development", monitoring_enabled="false", on_drift="retrain"
     )
     run = Mock(side_effect=AssertionError("Development must not run monitoring"))
-    monkeypatch.setattr(tasks, "run_monitoring", run)
+    monkeypatch.setattr(spark_monitoring_job, "dispatch_monitoring_job", run)
     spark = Mock()
     assert tasks.run_monitor_enrollment_notebook(spark, dbutils) == {"status": "disabled"}
     assert tasks.run_scoring_monitor_notebook(spark, dbutils) == {"status": "disabled"}
@@ -36,14 +38,12 @@ def test_development_monitoring_tasks_exit_before_reading_models_or_tables(monke
 
 
 @pytest.fixture(autouse=True)
-def no_previous_observation(monkeypatch):
+def isolated_store(monkeypatch):
     """Keep task unit tests independent of a real Delta results table."""
-    from skyulf.integrations.databricks.jobs.monitoring import monitoring_tasks as tasks
     from skyulf.integrations.databricks.observability.monitoring import (
         monitoring_registration as registration,
     )
 
-    monkeypatch.setattr(tasks, "completed_observation", lambda *args: False)
     monkeypatch.setattr(registration, "ensure_monitoring_store", Mock())
 
 
@@ -55,7 +55,12 @@ def test_deployment_enrolls_actual_activated_version(monkeypatch, action, kind):
     from skyulf.integrations.databricks.observability.monitoring import (
         monitoring_registration as registration,
     )
+    from skyulf.integrations.databricks.observability.monitoring.spark import (
+        spark_monitoring_reference,
+    )
 
+    prepare = Mock()
+    monkeypatch.setattr(spark_monitoring_reference, "prepare_spark_monitoring_reference", prepare)
     saved = []
     monkeypatch.setattr(
         registration, "enroll_monitor", lambda spark, ns, cfg, **kwargs: saved.append(cfg)
@@ -68,6 +73,7 @@ def test_deployment_enrolls_actual_activated_version(monkeypatch, action, kind):
     registration.register_deployed_monitor(
         Mock(), workflow(), settings(), payload, activation_started_ms=1000
     )
+    assert prepare.call_count == 1
     assert saved[0].model_version == "7"
     assert saved[0].prediction_table == "outputs.risk.predictions_v7"
 
@@ -132,52 +138,43 @@ def test_monitor_task_uses_successful_branch_and_pinned_commit(
         ("recover_predictions" if recovery else "score", "monitoring_request"): request(),
     }
     dbutils.jobs.taskValues.get.side_effect = lambda taskKey, key: values[taskKey, key]
-    start = datetime(2026, 10, 1, tzinfo=UTC)
-    end = start + timedelta(microseconds=1)
-    monkeypatch.setattr(tasks, "scoring_observation_window", lambda *args: (start, end))
-    run = Mock(return_value={"results": [{"status": "drift"}], "failed": 0})
-    monkeypatch.setattr(tasks, "run_monitoring", run)
+    run = Mock(return_value={"status": "queued", "run_id": 7})
+    monkeypatch.setattr(spark_monitoring_job, "dispatch_monitoring_job", run)
     result = tasks.run_scoring_monitor_notebook(Mock(), dbutils)
-    assert result["results"][0]["status"] == "drift"
-    assert run.call_args.args[2][0]["model_version"] == "7"
-    assert run.call_args.kwargs["enroll_models"] is False
-    assert run.call_args.kwargs["window_start"] == start
-    assert run.call_args.kwargs["window_end"] == end
-    reference = dbutils.jobs.taskValues.set.call_args.kwargs["value"]
-    assert reference["status"] == "ready"
-    assert reference["window_start"] == start.isoformat()
-    assert reference["window_end"] == end.isoformat()
+    assert result == run.return_value
+    run.assert_called_once_with(request(), dbutils.widgets.getAll.return_value)
+    assert dbutils.jobs.taskValues.set.call_args.kwargs["value"] == result
 
 
-def test_noop_monitor_task_preserves_previous_observation(monkeypatch):
-    """An empty scoring retry must not replace prior health with an empty-window report."""
+def test_local_request_requires_explicit_migration(monkeypatch):
+    """Old receipts cannot submit a Spark job or measure locally."""
     from skyulf.integrations.databricks.jobs.monitoring import monitoring_tasks as tasks
 
     dbutils = Mock()
     dbutils.widgets.getAll.return_value = settings()
-    dbutils.jobs.taskValues.get.return_value = request(noop=True, commit_version=None)
+    legacy = request()
+    legacy["config"].pop("execution_engine")
+    legacy["config"].pop("reference_namespace")
+    dbutils.jobs.taskValues.get.return_value = legacy
     monkeypatch.setattr(tasks, "read_notebook_config", lambda _: workflow())
     run = Mock()
-    monkeypatch.setattr(tasks, "run_monitoring", run)
-    assert tasks.run_scoring_monitor_notebook(Mock(), dbutils)["status"] == "no_new_predictions"
+    monkeypatch.setattr(spark_monitoring_job, "dispatch_monitoring_job", run)
+    with pytest.raises(ValueError, match="re-enroll.*Spark"):
+        tasks.run_scoring_monitor_notebook(Mock(), dbutils)
     run.assert_not_called()
 
 
-def test_failed_measurement_fails_task_after_report_is_saved(monkeypatch):
-    """Monitoring errors remain visible without asking scoring to publish predictions again."""
+def test_failed_dispatch_fails_task(monkeypatch):
+    """Never claim a job was queued if submission failed."""
     from skyulf.integrations.databricks.jobs.monitoring import monitoring_tasks as tasks
 
     dbutils = Mock()
     dbutils.widgets.getAll.return_value = settings()
     dbutils.jobs.taskValues.get.return_value = request()
     monkeypatch.setattr(tasks, "read_notebook_config", lambda _: workflow())
-    now = datetime.now(UTC)
-    monkeypatch.setattr(
-        tasks, "scoring_observation_window", lambda *args: (now, now + timedelta(microseconds=1))
-    )
-    run = Mock(return_value={"failed": 1, "results": [{"status": "failed"}]})
-    monkeypatch.setattr(tasks, "run_monitoring", run)
-    with pytest.raises(RuntimeError, match="saved"):
+    run = Mock(side_effect=RuntimeError("submission failed"))
+    monkeypatch.setattr(spark_monitoring_job, "dispatch_monitoring_job", run)
+    with pytest.raises(RuntimeError, match="submission failed"):
         tasks.run_scoring_monitor_notebook(Mock(), dbutils)
     run.assert_called_once()
 
@@ -277,44 +274,42 @@ def test_post_score_observation_does_not_reenroll_old_config(monkeypatch):
     enroll.assert_not_called()
 
 
-@pytest.mark.parametrize("measured", [False, True])
-def test_noop_repairs_missing_measurement_without_repeating_completed_report(monkeypatch, measured):
-    """A retry after scoring commits but monitoring fails must still recover the observation."""
-    from skyulf.integrations.databricks.jobs.monitoring import monitoring_tasks as tasks
+@pytest.mark.parametrize("names", [("one",), ("two", "one")])
+def test_ordered_observation_references_match_spark(names):
+    """Retries still publish the exact ordered references required for guarded retraining."""
+    from skyulf.integrations.databricks.jobs.monitoring import spark_monitoring_job as job
+    from skyulf.integrations.databricks.observability.monitoring import monitoring_config as config
 
-    dbutils = Mock()
-    dbutils.widgets.getAll.return_value = settings()
-    dbutils.jobs.taskValues.get.return_value = request(noop=True, has_saved_batch=True)
-    monkeypatch.setattr(tasks, "read_notebook_config", lambda _: workflow())
-    now = datetime.now(UTC)
-    monkeypatch.setattr(
-        tasks, "scoring_observation_window", lambda *args: (now, now + timedelta(microseconds=1))
-    )
-    monkeypatch.setattr(tasks, "completed_observation", lambda *args: measured, raising=False)
-    run = Mock(return_value={"failed": 0, "results": [{"status": "healthy"}]})
-    monkeypatch.setattr(tasks, "run_monitoring", run)
-    result = tasks.run_scoring_monitor_notebook(Mock(), dbutils)
-    assert run.call_count == int(not measured)
-    assert result.get("status") == ("already_observed" if measured else None)
-
-
-def test_successful_monitor_only_repair_does_not_recalculate(monkeypatch):
-    """An exact successful observation cannot become failed due to a later transient read error."""
-    from skyulf.integrations.databricks.jobs.monitoring import monitoring_tasks as tasks
-
-    dbutils = Mock()
-    dbutils.widgets.getAll.return_value = settings()
-    dbutils.jobs.taskValues.get.return_value = request()
-    monkeypatch.setattr(tasks, "read_notebook_config", lambda _: workflow())
-    now = datetime.now(UTC)
-    monkeypatch.setattr(
-        tasks, "scoring_observation_window", lambda *args: (now, now + timedelta(microseconds=1))
-    )
-    monkeypatch.setattr(tasks, "completed_observation", lambda *args: True)
-    run = Mock(side_effect=AssertionError("Completed measurement was repeated"))
-    monkeypatch.setattr(tasks, "run_monitoring", run)
-    assert tasks.run_scoring_monitor_notebook(Mock(), dbutils)["status"] == "already_observed"
-    run.assert_not_called()
+    start = datetime(2026, 10, 1, tzinfo=UTC)
+    end = start + timedelta(microseconds=1)
+    namespace = "ops.monitoring"
+    configs = [
+        config.MonitorConfig(
+            environment="test",
+            project="risk",
+            model_name=f"models.risk.{name}",
+            model_version="2",
+            source_table="data.risk.source",
+            prediction_table="data.risk.predictions",
+        )
+        for name in names
+    ]
+    expected = [
+        {
+            "status": "ready",
+            "namespace": namespace,
+            "monitor_id": item.monitor_id,
+            "config_digest": config.json_digest(item.payload()),
+            "window_start": "2026-10-01T00:00:00+00:00",
+            "window_end": "2026-10-01T00:00:00.000001+00:00",
+        }
+        for item in configs
+    ]
+    value = expected[0] if len(names) == 1 else {"status": "ready", "observations": expected}
+    remote = Mock()
+    job._publish_references(remote, namespace, configs, start, end)
+    remote.jobs.taskValues.set.assert_called_once_with(key="monitoring_reference", value=value)
+    assert config.observation_references(namespace, configs, start, end) == value
 
 
 def test_enrollment_repair_retains_original_lifecycle_identity(monkeypatch):

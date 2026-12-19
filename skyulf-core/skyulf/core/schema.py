@@ -202,58 +202,55 @@ class SkyulfSchema:
             check_order: Also require shared columns in the same relative order.
             where: Label used in the error message (e.g. ``"input"``).
         """
-        missing, unexpected = _presence_diff(self, actual)
-        dtype_mismatches = _dtype_mismatches(self, actual) if check_dtypes else {}
-        order_mismatch = _check_order(self, actual, check_order, missing)
+        missing, unexpected, order_detail = _column_diff(self.columns, actual.columns, check_order)
+        dtype_mismatches = _dtype_mismatches(self, actual, missing) if check_dtypes else {}
 
-        if missing or unexpected or dtype_mismatches or order_mismatch:
+        if missing or unexpected or dtype_mismatches or order_detail:
             raise SchemaMismatchError(
-                _format_mismatch(where, missing, unexpected, dtype_mismatches, order_mismatch),
+                _format_mismatch(where, missing, unexpected, dtype_mismatches, order_detail),
                 missing=missing,
                 unexpected=unexpected,
                 dtype_mismatches=dtype_mismatches,
-                order_mismatch=order_mismatch,
+                order_mismatch=bool(order_detail),
             )
 
 
-def _presence_diff(expected: "SkyulfSchema", actual: "SkyulfSchema") -> tuple[list[str], list[str]]:
-    """Return ``(missing, unexpected)`` column-name lists between two schemas."""
-    actual_cols = set(actual.columns)
-    expected_cols = set(expected.columns)
-    missing = [c for c in expected.columns if c not in actual_cols]
-    unexpected = [c for c in actual.columns if c not in expected_cols]
-    return missing, unexpected
+def _column_diff(
+    expected: tuple[str, ...], actual: tuple[str, ...], check_order: bool
+) -> tuple[list[str], list[str], str]:
+    """Skip set construction for matching inputs and compare only shared columns in order."""
+    if expected == actual:
+        return [], [], ""
+    actual_cols = set(actual)
+    expected_cols = set(expected)
+    missing = [c for c in expected if c not in actual_cols]
+    unexpected = [c for c in actual if c not in expected_cols]
+    if not check_order or missing:
+        return missing, unexpected, ""
+    shared = [c for c in actual if c in expected_cols]
+    return missing, unexpected, _order_detail(expected, shared)
+
+
+def _order_detail(expected: tuple[str, ...], shared: list[str]) -> str:
+    """Identify the first mismatch without dumping the entire feature list."""
+    for wanted, received in zip(expected, shared, strict=False):
+        if wanted != received:
+            return f"expected {wanted!r}, got {received!r}"
+    return "duplicate column counts differ" if len(shared) != len(expected) else ""
 
 
 def _dtype_mismatches(
-    expected: "SkyulfSchema", actual: "SkyulfSchema"
+    expected: "SkyulfSchema", actual: "SkyulfSchema", missing: list[str]
 ) -> dict[str, tuple[str, str]]:
-    """Return ``{column: (expected_dtype, actual_dtype)}`` for shared columns."""
-    actual_cols = set(actual.columns)
+    """Compare only shared dtype labels, even if a stale mapping names missing columns."""
+    absent = set(missing) if missing else ()
     out: dict[str, tuple[str, str]] = {}
     for col in expected.columns:
-        if col in actual_cols and col in expected.dtypes and col in actual.dtypes:
+        if col not in absent and col in expected.dtypes and col in actual.dtypes:
             exp_dt, act_dt = expected.dtypes[col], actual.dtypes[col]
             if exp_dt != act_dt:
                 out[col] = (exp_dt, act_dt)
     return out
-
-
-def _check_order(
-    expected: "SkyulfSchema", actual: "SkyulfSchema", check_order: bool, missing: list[str]
-) -> bool:
-    """Return ``True`` when shared columns appear in a different relative order.
-
-    Skipped (returns ``False``) unless ``check_order`` is requested and all
-    expected columns are present (order is meaningless with missing columns).
-    """
-    if not check_order or missing:
-        return False
-    actual_cols = set(actual.columns)
-    expected_cols = set(expected.columns)
-    shared_expected = [c for c in expected.columns if c in actual_cols]
-    shared_actual = [c for c in actual.columns if c in expected_cols]
-    return shared_expected != shared_actual
 
 
 def _format_mismatch(
@@ -261,7 +258,7 @@ def _format_mismatch(
     missing: list[str],
     unexpected: list[str],
     dtype_mismatches: dict[str, tuple[str, str]],
-    order_mismatch: bool,
+    order_detail: str,
 ) -> str:
     """Build a human-readable mismatch message from the collected diffs."""
     parts: list[str] = [f"Schema mismatch on {where}:"]
@@ -271,8 +268,8 @@ def _format_mismatch(
         parts.append(f" unexpected columns {unexpected}")
     if dtype_mismatches:
         parts.append(f" dtype mismatches {dtype_mismatches}")
-    if order_mismatch:
-        parts.append(" column order differs from expected")
+    if order_detail:
+        parts.append(f" column order differs from expected ({order_detail})")
     return "".join(parts)
 
 

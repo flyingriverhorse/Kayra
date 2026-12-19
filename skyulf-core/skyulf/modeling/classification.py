@@ -31,31 +31,20 @@ except ImportError:
     XGBOOST_AVAILABLE = False
 
 try:
-    import lightgbm as _lgb  # ty: ignore[unresolved-import]
     from lightgbm import LGBMClassifier  # ty: ignore[unresolved-import]
 
+    from . import _lightgbm
+
+    _SilentLgbmLogger = _lightgbm.SilentLgbmLogger
     LIGHTGBM_AVAILABLE = True
-
-    # LightGBM 4.x emits C++ stderr warnings ("No further splits with positive
-    # gain", auto col-wise info, etc.) that the `verbose=-1` constructor param
-    # does not always silence. Register a no-op logger so all native messages
-    # are intercepted by Python and dropped. Safe to call multiple times.
-    class _SilentLgbmLogger:
-        def info(self, msg: str) -> None:
-            pass
-
-        def warning(self, msg: str) -> None:
-            pass
-
-    _lgb.register_logger(_SilentLgbmLogger())  # ty: ignore[unresolved-attribute]
 except ImportError:
     LIGHTGBM_AVAILABLE = False
 
 from ..core.meta.decorators import node_meta
 from ..registry import NodeRegistry
 from ..types import DEFAULT_RANDOM_STATE
+from . import _model_defaults
 from ._boosting_progress import LightGBMIterationAdapter, XgboostIterationAdapter
-from ._lightgbm import resolve_sampling_frequency
 from ._sklearn_compat import normalize_logistic_regression_params
 from .sklearn_wrapper import SklearnApplier, SklearnCalculator
 
@@ -403,7 +392,7 @@ class RandomForestClassifierApplier(SklearnApplier):
     name="Random Forest Classifier",
     category="Modeling",
     description="Ensemble of decision trees.",
-    params={"n_estimators": 50, "max_depth": 10, "min_samples_split": 5},
+    params=_model_defaults.RANDOM_FOREST.copy(),
     tags=["classification"],
     learns_from_data=True,
 )
@@ -420,13 +409,7 @@ class RandomForestClassifierCalculator(SklearnCalculator):
         """
         super().__init__(
             model_class=RandomForestClassifier,
-            default_params={
-                "n_estimators": 50,
-                "max_depth": 10,
-                "min_samples_split": 5,
-                "min_samples_leaf": 2,
-                "n_jobs": -1,
-            },
+            default_params=_model_defaults.RANDOM_FOREST_FIT.copy(),
             problem_type="classification",
         )
 
@@ -442,7 +425,7 @@ class SVCApplier(SklearnApplier):
     name="Support Vector Classifier",
     category="Modeling",
     description="C-Support Vector Classification.",
-    params={"C": 1.0, "kernel": "rbf", "gamma": "scale"},
+    params=_model_defaults.SVM.copy(),
     tags=["requires_scaling", "classification"],
     learns_from_data=True,
 )
@@ -460,12 +443,7 @@ class SVCCalculator(SklearnCalculator):
         """
         super().__init__(
             model_class=SVC,
-            default_params={
-                "C": 1.0,
-                "kernel": "rbf",
-                "gamma": "scale",
-                "probability": True,
-            },
+            default_params={**_model_defaults.SVM, "probability": True},
             problem_type="classification",
         )
 
@@ -481,7 +459,7 @@ class KNeighborsClassifierApplier(SklearnApplier):
     name="K-Neighbors Classifier",
     category="Modeling",
     description="Classifier implementing the k-nearest neighbors vote.",
-    params={"n_neighbors": 5, "weights": "uniform", "algorithm": "auto"},
+    params=_model_defaults.K_NEIGHBORS.copy(),
     tags=["requires_scaling", "classification"],
     learns_from_data=True,
 )
@@ -497,12 +475,7 @@ class KNeighborsClassifierCalculator(SklearnCalculator):
         """
         super().__init__(
             model_class=KNeighborsClassifier,
-            default_params={
-                "n_neighbors": 5,
-                "weights": "uniform",
-                "algorithm": "auto",
-                "n_jobs": -1,
-            },
+            default_params=_model_defaults.K_NEIGHBORS_FIT.copy(),
             problem_type="classification",
         )
 
@@ -554,7 +527,7 @@ class GradientBoostingClassifierApplier(SklearnApplier):
     name="Gradient Boosting Classifier",
     category="Modeling",
     description="Gradient Boosting for classification.",
-    params={"n_estimators": 100, "learning_rate": 0.1, "max_depth": 3},
+    params=_model_defaults.GRADIENT_BOOSTING.copy(),
     tags=["classification"],
     learns_from_data=True,
 )
@@ -569,11 +542,7 @@ class GradientBoostingClassifierCalculator(SklearnCalculator):
         """
         super().__init__(
             model_class=GradientBoostingClassifier,
-            default_params={
-                "n_estimators": 100,
-                "learning_rate": 0.1,
-                "max_depth": 3,
-            },
+            default_params=_model_defaults.GRADIENT_BOOSTING.copy(),
             problem_type="classification",
         )
 
@@ -589,7 +558,7 @@ class AdaBoostClassifierApplier(SklearnApplier):
     name="AdaBoost Classifier",
     category="Modeling",
     description="An AdaBoost classifier.",
-    params={"n_estimators": 50, "learning_rate": 1.0},
+    params=_model_defaults.ADA_BOOST.copy(),
     tags=["classification"],
     learns_from_data=True,
 )
@@ -605,10 +574,7 @@ class AdaBoostClassifierCalculator(SklearnCalculator):
         """
         super().__init__(
             model_class=AdaBoostClassifier,
-            default_params={
-                "n_estimators": 50,
-                "learning_rate": 1.0,
-            },
+            default_params=_model_defaults.ADA_BOOST.copy(),
             problem_type="classification",
         )
 
@@ -625,7 +591,7 @@ if XGBOOST_AVAILABLE:
         name="XGBoost Classifier",
         category="Modeling",
         description="Extreme Gradient Boosting classifier.",
-        params={"n_estimators": 100, "max_depth": 6, "learning_rate": 0.3},
+        params=_model_defaults.XGBOOST.copy(),
         tags=["classification"],
         learns_from_data=True,
     )
@@ -643,14 +609,7 @@ if XGBOOST_AVAILABLE:
             """
             super().__init__(
                 model_class=XGBClassifier,
-                default_params={
-                    "n_estimators": 100,
-                    "max_depth": 6,
-                    "learning_rate": 0.3,
-                    "subsample": 0.8,
-                    "colsample_bytree": 0.8,
-                    "n_jobs": -1,
-                },
+                default_params=_model_defaults.XGBOOST_FIT.copy(),
                 problem_type="classification",
             )
 
@@ -682,7 +641,7 @@ class ExtraTreesClassifierApplier(SklearnApplier):
     name="Extra Trees Classifier",
     category="Modeling",
     description="Extremely randomised trees — faster than Random Forest, often comparably accurate.",
-    params={"n_estimators": 100, "max_depth": None, "min_samples_split": 2},
+    params=_model_defaults.EXTRA_TREES.copy(),
     tags=["classification"],
     learns_from_data=True,
 )
@@ -700,9 +659,7 @@ class ExtraTreesClassifierCalculator(SklearnCalculator):
         super().__init__(
             model_class=ExtraTreesClassifier,
             default_params={
-                "n_estimators": 100,
-                "max_depth": None,
-                "min_samples_split": 2,
+                **_model_defaults.EXTRA_TREES,
                 "min_samples_leaf": 1,
                 "criterion": "gini",
                 "bootstrap": False,
@@ -723,7 +680,7 @@ class HistGradientBoostingClassifierApplier(SklearnApplier):
     name="Hist Gradient Boosting Classifier",
     category="Modeling",
     description="Histogram-based gradient boosting — sklearn's fast LightGBM-style implementation.",
-    params={"max_iter": 100, "learning_rate": 0.1, "max_leaf_nodes": 31},
+    params=_model_defaults.HIST_GRADIENT_BOOSTING.copy(),
     tags=["classification"],
     learns_from_data=True,
 )
@@ -741,15 +698,7 @@ class HistGradientBoostingClassifierCalculator(SklearnCalculator):
         """
         super().__init__(
             model_class=HistGradientBoostingClassifier,
-            default_params={
-                "max_iter": 100,
-                "learning_rate": 0.1,
-                "max_leaf_nodes": 31,
-                "max_depth": None,
-                "min_samples_leaf": 20,
-                "l2_regularization": 0.0,
-                "max_bins": 255,
-            },
+            default_params=_model_defaults.HIST_GRADIENT_BOOSTING_FIT.copy(),
             problem_type="classification",
         )
 
@@ -762,7 +711,7 @@ if LIGHTGBM_AVAILABLE:
 
         def _process_params(self, stage: str) -> dict[str, Any]:
             """Apply the sampling policy without mutating cloneable constructor state."""
-            return resolve_sampling_frequency(super()._process_params(stage))
+            return _lightgbm.resolve_sampling_frequency(super()._process_params(stage))
 
     class LGBMClassifierApplier(SklearnApplier):
         """LightGBM Classifier Applier.
@@ -793,7 +742,7 @@ if LIGHTGBM_AVAILABLE:
         name="LightGBM Classifier",
         category="Modeling",
         description="LightGBM: leaf-wise gradient boosting for numeric features; encode categorical inputs first.",
-        params={"n_estimators": 100, "num_leaves": 31, "learning_rate": 0.1},
+        params=_model_defaults.LIGHTGBM.copy(),
         tags=["classification"],
         learns_from_data=True,
     )
@@ -813,22 +762,7 @@ if LIGHTGBM_AVAILABLE:
             """
             super().__init__(
                 model_class=_SamplingLGBMClassifier,
-                default_params={
-                    "n_estimators": 100,
-                    "num_leaves": 31,
-                    "learning_rate": 0.1,
-                    "max_depth": -1,
-                    "min_child_samples": 20,
-                    "subsample": 1.0,
-                    "subsample_freq": None,
-                    "colsample_bytree": 1.0,
-                    "reg_alpha": 0.0,
-                    "reg_lambda": 0.0,
-                    "boosting_type": "gbdt",
-                    "n_jobs": -1,
-                    "verbose": -1,
-                    "verbosity": -1,
-                },
+                default_params=_model_defaults.LIGHTGBM_FIT.copy(),
                 problem_type="classification",
             )
 

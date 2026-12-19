@@ -1,7 +1,6 @@
 """Multi-target monitoring retains concrete component and parent version identities."""
 
 import json
-from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -29,7 +28,12 @@ def component(branch, version):
 def test_components_share_physical_table_and_keep_own_versions(monkeypatch, activation):
     """Parent version and output generation must never be confused with component versions."""
     from skyulf.integrations.databricks.model_sets import monitoring_model_set as module
+    from skyulf.integrations.databricks.observability.monitoring.spark import (
+        spark_monitoring_reference,
+    )
 
+    prepare = Mock()
+    monkeypatch.setattr(spark_monitoring_reference, "prepare_spark_monitoring_reference", prepare)
     enroll = Mock()
     monkeypatch.setattr(module, "enroll_monitor", enroll)
     config = {"model_name": "models.risk.set", "prediction_table": "outputs.risk.set_scores"}
@@ -46,6 +50,7 @@ def test_components_share_physical_table_and_keep_own_versions(monkeypatch, acti
         artifact,
         activation_started_ms=activation,
     )
+    assert prepare.call_count == (0 if activation is None else 2)
     assert result is not None
     configs = result["configs"]
     assert all(item["thresholds"] == {"psi": 0.4} for item in configs)
@@ -144,9 +149,11 @@ def test_multi_target_request_publishes_batch_and_components():
     assert value["configs"] == payload["monitoring"]["configs"]
 
 
-def test_component_batch_skips_only_completed_observations(monkeypatch):
-    """One saved component cannot suppress another component's missing observation."""
-    from skyulf.integrations.databricks.jobs.monitoring import monitoring_tasks as tasks
+def test_component_batch_preserves_only_active_component_versions():
+    """A superseded component cannot suppress another component's live observation."""
+    from skyulf.integrations.databricks.jobs.monitoring.spark_monitoring_job import (
+        _requested_configs,
+    )
     from skyulf.integrations.databricks.observability.monitoring.monitoring_config import (
         MonitorConfig,
     )
@@ -162,33 +169,14 @@ def test_component_batch_skips_only_completed_observations(monkeypatch):
             model_set_name="models.risk.set",
             model_set_version="9",
             model_set_branch=branch,
+            execution_engine="spark",
+            reference_namespace="ops.monitoring",
         )
         for branch in ("revenue", "cost")
     ]
-    start = datetime(2026, 10, 1, tzinfo=UTC)
-    end = start + timedelta(microseconds=1)
-    monkeypatch.setattr(tasks, "scoring_observation_window", lambda *args: (start, end))
-    monkeypatch.setattr(
-        tasks,
-        "completed_observation",
-        lambda spark, namespace, config, *args: config.model_set_branch == "revenue",
-    )
-    run = Mock(return_value={"results": [{"status": "healthy"}], "failed": 0})
-    monkeypatch.setattr(tasks, "run_monitoring", run)
-    dbutils = Mock()
-    tasks._observe_configs(
-        Mock(),
-        dbutils,
-        "ops.monitoring",
-        configs,
-        {"commit_version": 3, "noop": False},
-        workflow(),
-        settings(),
-    )
-    assert run.call_args.args[2] == [configs[1].payload()]
-    references = dbutils.jobs.taskValues.set.call_args.kwargs["value"]["observations"]
-    assert [item["monitor_id"] for item in references] == [config.monitor_id for config in configs]
-    assert all(item["window_start"] == start.isoformat() for item in references)
+    receipt = {"namespace": "ops.monitoring", "configs": [cfg.payload() for cfg in configs]}
+    receipt["configs"][0]["model_version"] = "1"
+    assert _requested_configs(receipt, configs, "ops.monitoring") == configs[1:]
 
 
 def test_set_activation_uses_frozen_settings_and_receipt(monkeypatch):

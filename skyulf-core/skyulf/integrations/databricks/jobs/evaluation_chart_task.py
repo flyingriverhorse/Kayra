@@ -4,9 +4,10 @@ import json
 from typing import Any
 
 from ..lifecycle._lifecycle_state import LifecycleContext, LifecyclePhaseResult, PhaseStore
-from ..observability.charts.evaluation_chart_data import chart_settings
+from ..observability.charts.evaluation_chart_data import branch_chart_settings, chart_settings
 from ..observability.charts.evaluation_chart_runs import chart_run
 from .shared.job_runtime import lifecycle_widget_context, saved_notebook_request
+from .shared.task_values import publish_task_values
 
 
 def generate_evaluation_charts(
@@ -60,10 +61,14 @@ def _generate_in_run(store: PhaseStore, tracking_uri: str, destination: str) -> 
     if "branch_plan" in store.request:
         components = store.receipt("register_model_set")["output"]["components"]
         reports = {}
+        plotted = {}
         for name, identity in components.items():
             verified = store.receipt(f"branch_{name}")["output"]
             if {key: value for key, value in verified.items() if key != "name"} != identity:
                 raise ValueError("Chart component differs from its completed training receipt.")
+            if chart_settings(branch_chart_settings(store.request, name)) is None:
+                continue
+            plotted[name] = identity
             with chart_run(store.client, identity["run_id"]) as component_destination:
                 reports[name] = report_model(
                     store.client,
@@ -75,7 +80,7 @@ def _generate_in_run(store: PhaseStore, tracking_uri: str, destination: str) -> 
         keys = publish_figures(
             store.client,
             destination,
-            model_set_charts(components),
+            model_set_charts(plotted),
             prefix="model_set",
             caption="Each component has its own target, units and heldout population.",
         )
@@ -165,8 +170,9 @@ def run_evaluation_charts_notebook(dbutils: Any) -> str:
         context=LifecycleContext(**lifecycle_widget_context(values)),
         **saved_notebook_request(values),
     )
-    dbutils.jobs.taskValues.set(
-        key="reference_json", value=json.dumps(outcome.reference, sort_keys=True)
-    )
-    print(render_chart_report(outcome.output, workspace_host=values.get("workspace_host", "")))
-    return json.dumps(outcome.output, default=str, allow_nan=False)
+    output = json.dumps(outcome.output, default=str, allow_nan=False)
+    reference = json.dumps(outcome.reference, sort_keys=True, allow_nan=False)
+    report = render_chart_report(outcome.output, workspace_host=values.get("workspace_host", ""))
+    publish_task_values(dbutils, {"reference_json": reference})
+    print(report)
+    return output

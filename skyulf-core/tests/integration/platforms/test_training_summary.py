@@ -88,6 +88,72 @@ def test_final_notebook_renderer_prepends_saved_evidence_and_keeps_machine_resul
     assert json.loads(output) == payload
 
 
+@pytest.mark.parametrize("nested", [False, True])
+def test_pinned_score_command_uses_the_registered_version(monkeypatch, nested):
+    """The first manual score must use this candidate even when the file still pins v1."""
+    from skyulf.integrations.mlflow.shared import _client
+
+    payload = _payload()
+    if nested:
+        payload["result"] = {"candidate": payload["result"]}
+    config = {"score_model_selection": "pinned_version", "model_version": "1"}
+    documents = {**_documents(), "lifecycle/request.json": {"config": config}}
+    monkeypatch.setattr(
+        _client, "make_tracking_client", lambda uri: ArtifactClient({"fit": documents})
+    )
+    outcome = SimpleNamespace(output=payload, reference={"run_id": "fit"})
+    render = job_runtime._lifecycle_notebook_renderer(
+        "complete", outcome, "databricks", False, bundle_target="test"
+    )
+    before = json.dumps(payload)
+    html = render(payload)
+    command = (
+        "databricks bundle run score -t test --profile YOUR_PROFILE --params score_model_version=3"
+    )
+    assert html.count(command) == 1
+    assert json.dumps(payload) == before
+
+
+@pytest.mark.parametrize(
+    "selection,changes,version,target",
+    [
+        ("champion", {}, "3", "test"),
+        ("pinned_version", {"score_requested": True}, "3", "test"),
+        ("pinned_version", {"recovery_required": True}, "3", "test"),
+        ("pinned_version", {"action": "approve"}, "3", "test"),
+        ("pinned_version", {"components": {}}, "3", "test"),
+        ("pinned_version", {}, "latest", "test"),
+        ("pinned_version", {}, "3;echo", "test"),
+        ("pinned_version", {}, "3", "test && echo"),
+        ("pinned_version", {}, "3", ""),
+    ],
+)
+def test_score_command_requires_safe_manual_context(selection, changes, version, target):
+    """Never suggest duplicate scoring, guess a target or insert shell syntax."""
+    from skyulf.integrations.databricks.observability.reports.training_summary import (
+        render_training_summary,
+    )
+
+    payload = {**_payload(), **changes}
+    payload["result"]["model_version"] = version
+    request = {"config": {"score_model_selection": selection}}
+    client = ArtifactClient({"fit": {**_documents(), "lifecycle/request.json": request}})
+    html = render_training_summary(client, "fit", payload, bundle_target=target)
+    assert "Where to look" in html and "databricks bundle run score" not in html
+
+
+def test_endpoint_only_report_does_not_offer_a_batch_job():
+    """An endpoint-only deployment has no batch score job to run."""
+    from skyulf.integrations.databricks.observability.reports.training_summary import (
+        render_training_summary,
+    )
+
+    config = {"score_model_selection": "pinned_version", "prediction_delivery": "endpoint"}
+    client = ArtifactClient({"fit": {**_documents(), "lifecycle/request.json": {"config": config}}})
+    html = render_training_summary(client, "fit", _payload(), bundle_target="test")
+    assert "databricks bundle run score" not in html
+
+
 @pytest.mark.parametrize("enabled,expected", [(False, "Off"), (True, "Unavailable")])
 def test_missing_optional_artifact_uses_frozen_config(enabled, expected):
     """Missing output must not be called disabled when the fit requested it."""
@@ -180,6 +246,27 @@ def test_model_set_rows_keep_component_versions_and_set_link():
     )
     assert "demand" in html and "price" in html
     assert "/a/version/2" in html and "/b/version/4" in html and "/set/version/8" in html
+
+
+def test_model_set_summary_respects_each_chart_opt_in():
+    """A disabled target must not look like a chart task still in progress."""
+    from skyulf.integrations.databricks.observability.reports.training_summary import (
+        render_training_summary,
+    )
+
+    request = {
+        "config": {"evaluation_charts": {"enabled": True}},
+        "branch_charts": {"a": None, "b": {"enabled": True}},
+    }
+    documents = {
+        "a": _documents(),
+        "b": _documents(),
+        "parent": {"lifecycle/request.json": request},
+    }
+    payload = {"components": {name: {"run_id": name} for name in ("a", "b")}}
+    html = render_training_summary(ArtifactClient(documents), "parent", payload)
+    assert html.count("open generate_charts") == 1
+    assert "open generate_charts" not in html.split("</tr>")[1]
 
 
 def test_missing_parent_chart_metadata_keeps_winner_training_details():

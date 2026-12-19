@@ -1,8 +1,20 @@
 """Package-internal MLflow signature and portable artifact metadata helpers."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
+
+from ._nullable_transport import transport_spec
+
+
+def signature_inputs(columns: Iterable[tuple[str, str]]) -> Iterator[tuple[str, str]]:
+    """Use the same ordered transport types for MLflow packaging and Spark admission."""
+    inputs = list(columns)
+    spec = transport_spec(inputs)
+    encoded = spec["columns"] if spec else {}
+    return (
+        (name, "string" if name in encoded else normalized_dtype(dtype)) for name, dtype in inputs
+    )
 
 
 def normalized_dtype(dtype: str) -> str:

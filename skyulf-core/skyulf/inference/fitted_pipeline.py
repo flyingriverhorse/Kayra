@@ -24,13 +24,14 @@ from pydantic import (
 )
 from sklearn.base import is_classifier
 
-from ..core.portable_state import _bad_constant, _unique_object
 from ..core.schema import SkyulfSchema
 from ..pipeline import SkyulfPipeline
 from ..preprocessing._exclusion import is_exclusion_step
 from ..preprocessing._target_labels import original_labels
-from ._manifest import checksum, label_dtype, runtime_requirements
+from ._manifest import checksum, label_dtype, runtime_mismatch, runtime_requirements
 from ._model_requirements import native_model_requirements
+from ._storage import parse_manifest, read_bounded, write_payloads
+from .bundle import InferenceBundle, save_bundle
 from .project_code import MAX_PROJECT_SOURCE_BYTES, load_project_module, project_source_digest
 from .project_dependencies import (
     parse_project_requirements,
@@ -157,10 +158,11 @@ def _recorded_schemas(pipeline: SkyulfPipeline) -> tuple[SkyulfSchema, SkyulfSch
 
 def _manifest(
     pipeline: SkyulfPipeline,
-    payload: bytes,
+    pipeline_sha256: str,
     use_tuned_thresholds: bool,
     *,
     format_version: Literal[1, 2] = 2,
+    requirements: tuple[tuple[str, str], ...] | None = None,
 ) -> FittedPipelineManifest:
     """Derive metadata from the successful fit rather than caller-supplied labels."""
     raw, features = _recorded_schemas(pipeline)
@@ -186,8 +188,8 @@ def _manifest(
         input_dtypes=tuple(raw.dtypes.get(name, "unknown") for name in raw.columns),
         feature_columns=features.columns,
         feature_dtypes=tuple(features.dtypes.get(name, "unknown") for name in features.columns),
-        requirements=runtime_requirements(),
-        pipeline_sha256=checksum(payload),
+        requirements=runtime_requirements() if requirements is None else requirements,
+        pipeline_sha256=pipeline_sha256,
         model_class=f"{type(model).__module__}.{type(model).__qualname__}",
         task="classification" if classification else "regression",
         classes=classes,
@@ -231,26 +233,28 @@ def _check_runtime(manifest: FittedPipelineManifest) -> None:
     """Reject incompatible Python or dependency versions before loading pickle."""
     verify_project_requirements(manifest.project_requirements)
     current = dict(runtime_requirements())
-    required = dict(manifest.requirements)
     if tuple(name for name, _ in manifest.requirements) != tuple(current):
         raise ValueError("Local artifact runtime requirements are incomplete.")
-    for name in ("python", "skyulf-core", "scikit-learn", "numpy", "scipy", "pandas", "polars"):
-        actual, expected = current[name], required[name]
-        matches = (
-            actual.split(".")[:2] == expected.split(".")[:2]
-            if name == "python"
-            else actual == expected
-        )
-        if not matches:
-            raise ArtifactRuntimeMismatchError(
-                f"Local artifact runtime mismatch for {name}: requires {expected}, found {actual}."
-            )
+    for name, expected in manifest.requirements:
+        if mismatch := runtime_mismatch(name, expected, current[name]):
+            raise ArtifactRuntimeMismatchError(f"Local artifact {mismatch}")
 
 
 def save_pipeline(
-    pipeline: SkyulfPipeline, path: str | Path, *, use_tuned_thresholds: bool = False
+    pipeline: SkyulfPipeline | InferenceBundle,
+    path: str | Path,
+    *,
+    use_tuned_thresholds: bool = False,
 ) -> None:
-    """Write version 2 with the decision policy inside the checksummed pickle payload."""
+    """Save a fitted pipeline or a prebuilt portable bundle in a new directory.
+
+    A bundle already contains its decision policy. Load it with ``load_bundle``.
+    """
+    if isinstance(pipeline, InferenceBundle):
+        if use_tuned_thresholds:
+            raise ValueError("A portable bundle already has a fixed threshold policy.")
+        save_bundle(pipeline, path)
+        return
     if type(pipeline) is not SkyulfPipeline:
         raise TypeError("Expected a fitted SkyulfPipeline.")
     _recorded_schemas(pipeline)
@@ -263,18 +267,14 @@ def save_pipeline(
     )
     if len(payload) > _MAX_PIPELINE_BYTES:
         raise ValueError("Local pipeline payload exceeds the size limit.")
-    manifest = _manifest(pipeline, payload, use_tuned_thresholds)
+    manifest = _manifest(pipeline, checksum(payload), use_tuned_thresholds)
     metadata = _manifest_bytes(manifest)
     if len(metadata) > _MAX_MANIFEST_BYTES:
         raise ValueError("Local pipeline manifest exceeds the size limit.")
-    destination = Path(path)
-    destination.mkdir(parents=True, exist_ok=False)
-    (destination / "manifest.json").write_bytes(metadata)
-    (destination / "pipeline.pkl").write_bytes(payload)
+    payloads = {"pipeline.pkl": payload}
     if manifest.project_source_sha256 is not None:
-        (destination / "preprocessing.py").write_text(
-            pipeline.config["project_python_source"], encoding="utf-8", newline="\n"
-        )
+        payloads["preprocessing.py"] = pipeline.config["project_python_source"].encode("utf-8")
+    write_payloads(path, metadata, payloads)
 
 
 def _manifest_bytes(manifest: FittedPipelineManifest) -> bytes:
@@ -293,11 +293,7 @@ def _manifest_bytes(manifest: FittedPipelineManifest) -> bytes:
 
 def read_bounded_artifact(path: Path, limit: int) -> bytes:
     """Limit artifact bytes before JSON or pickle decoding."""
-    with path.open("rb") as stream:
-        data = stream.read(limit + 1)
-    if len(data) > limit:
-        raise ValueError(f"Local artifact {path.name} exceeds the size limit.")
-    return data
+    return read_bounded(path, limit)
 
 
 def load_pipeline(path: str | Path) -> FittedPipelineArtifact:
@@ -310,18 +306,15 @@ def load_pipeline(path: str | Path) -> FittedPipelineArtifact:
     """
     source = Path(path)
     metadata = read_bounded_artifact(source / "manifest.json", _MAX_MANIFEST_BYTES)
-    document = json.loads(
-        metadata.decode("utf-8"), object_pairs_hook=_unique_object, parse_constant=_bad_constant
-    )
-    if type(document) is not dict or type(document.get("format_version")) is not int:
-        raise ValueError("Invalid local artifact format_version.")
+    document = parse_manifest(metadata.decode("utf-8"), "local artifact")
     manifest = FittedPipelineManifest.model_validate_json(
         _expanded_manifest_json(metadata, document)
     )
     _validate_manifest_schema(manifest)
     _check_runtime(manifest)
     payload = read_bounded_artifact(source / "pipeline.pkl", _MAX_PIPELINE_BYTES)
-    if checksum(payload) != manifest.pipeline_sha256:
+    pipeline_sha256 = checksum(payload)
+    if pipeline_sha256 != manifest.pipeline_sha256:
         raise ValueError("Local pipeline payload checksum mismatch.")
     if manifest.project_source_sha256 is not None:
         code = read_bounded_artifact(source / "preprocessing.py", MAX_PROJECT_SOURCE_BYTES).decode(
@@ -331,17 +324,15 @@ def load_pipeline(path: str | Path) -> FittedPipelineArtifact:
             raise ValueError("Project preprocessing source checksum mismatch.")
         load_project_module(code)
     pipeline = _load_pipeline_payload(payload, manifest)
-    if (
-        _manifest(
-            pipeline,
-            payload,
-            manifest.use_tuned_thresholds,
-            format_version=manifest.format_version,
-        )
-        # _check_runtime already validated these pins, allowing Python patch differences.
-        .model_copy(update={"requirements": manifest.requirements})
-        != manifest
-    ):
+    reconstructed = _manifest(
+        pipeline,
+        pipeline_sha256,
+        manifest.use_tuned_thresholds,
+        format_version=manifest.format_version,
+        # _check_runtime validated the saved pins, including allowed Python patch differences.
+        requirements=manifest.requirements,
+    )
+    if reconstructed != manifest:
         raise ValueError("Local artifact manifest disagrees with its fitted pipeline.")
     return FittedPipelineArtifact(manifest, pipeline)
 

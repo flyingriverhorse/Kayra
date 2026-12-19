@@ -359,6 +359,13 @@ evidence exists, an excessive error rate, excessive latency or failed
 quality gate yields `FAIL`. The controller first verifies evidence identity
 and freshness; stale or mismatched failure evidence cannot trigger rollback.
 
+If the observation task fails while loading a comparison, contacting the
+serving API or evaluating a quality gate, inspect the task error before
+retrying. These failures stop the run before it can change traffic. A
+`HOLD` means the controller received a decision to keep the current share.
+For example, sampled requests or a source table that changes during the
+check can leave too little reliable evidence to proceed.
+
 ### Feature updates during a rollout
 
 New feature-bound candidates save their enriched training-time holdout at

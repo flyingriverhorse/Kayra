@@ -2,9 +2,7 @@
 
 import tempfile
 from collections.abc import Iterable
-from copy import deepcopy
 from dataclasses import replace
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -16,13 +14,20 @@ from skyulf.integrations.mlflow.shared._model_metadata import (
     column_schema,
     normalized_dtype,
     scrub_local_artifact_uri,
+    signature_inputs,
 )
 
 from ....inference.fitted_pipeline import (
+    FittedPipelineManifest,
     load_pipeline,
     read_bounded_artifact,
 )
-from ....inference.model_set import ModelSetArtifact, load_model_set, read_model_set_manifest
+from ....inference.model_set import (
+    ModelSetArtifact,
+    load_model_set,
+    read_model_set_manifest,
+    verify_model_set_files,
+)
 from ....inference.model_set_scoring import model_set_output_schema, predict_model_set
 from ....inference.project_code import MAX_PROJECT_SOURCE_BYTES
 from ....inference.project_dependencies import (
@@ -32,61 +37,32 @@ from ....inference.project_dependencies import (
 from ...databricks.feature_store.online_policy import (
     ONLINE_FEATURES_KEY,
     OnlineFeaturePolicy,
-    saved_online_policy,
-    validate_online_features,
 )
 from ..registration.registry import (
     ResolvedModel,
-    downloaded_registered_payload,
-    packaged_artifact_path,
-    unwrap_feature_package,
+    downloaded_model_set_path,
     validate_concrete_version,
     validate_registry_options,
 )
 from ..shared._nullable_transport import (
     TRANSPORT_KEY,
-    decode_frame,
-    restore_nullable_dtypes,
     transport_spec,
-    validated_transport,
 )
 from ..spark._spark_environment import pyfunc_environment
 from ..spark._spark_output import (
-    nullable_outputs,
-    prepare_spark_output,
-    require_spark_output,
-    score_prediction_batches,
     spark_output_params,
 )
 from ..spark.spark_model import (
     SAFETY_KEY,
     SOURCE_KEY,
+    artifact_inputs,
     optional_partition_certificate,
-    validate_worker_certificate,
 )
-from .pipeline_model import pip_requirements, validate_model_destination
+from .pipeline_model import ArtifactPythonModel, manifest_requirements, validate_model_destination
 
 
-class SkyulfModelSetPythonModel(mlflow.pyfunc.PythonModel):
+class SkyulfModelSetPythonModel(ArtifactPythonModel[ModelSetArtifact]):
     """Execute the frozen components and composition shipped in one package."""
-
-    def __init__(
-        self,
-        input_transport: dict[str, Any] | None = None,
-        safety_certificate: dict[str, Any] | None = None,
-        source_sha256: str | None = None,
-        online_policy: OnlineFeaturePolicy | None = None,
-    ) -> None:
-        """Defer loading fitted assets until MLflow supplies package context."""
-        self._artifact: ModelSetArtifact | None = None
-        self._input_transport = deepcopy(input_transport)
-        self._safety_certificate = deepcopy(safety_certificate)
-        self._source_sha256 = source_sha256
-        self._online_policy = None if online_policy is None else online_policy.to_dict()
-
-    def __getstate__(self) -> dict[str, Any]:
-        """Exclude process-local artifact paths and cached fitted objects."""
-        return {**self.__dict__, "_artifact": None}
 
     def load_context(self, context: Any) -> None:
         """Validate all packaged components and rules before prediction."""
@@ -94,58 +70,13 @@ class SkyulfModelSetPythonModel(mlflow.pyfunc.PythonModel):
             path = context.artifacts["model_set"]
         except (AttributeError, KeyError) as exc:
             raise ValueError("MLflow model is missing its model set artifact.") from exc
-        self._artifact = load_model_set(path)
-        self.input_transport()
-        saved_online_policy(
-            getattr(self, "_online_policy", None),
-            {column.name: column.dtype for column in self._artifact.manifest.input_schema},
-            getattr(context, "model_config", None),
-        )
-        validate_worker_certificate(
-            self._artifact,
-            getattr(self, "_safety_certificate", None),
-            getattr(self, "_source_sha256", None),
-        )
-
-    def input_transport(self) -> dict[str, Any] | None:
-        """Return the artifact-validated nullable input contract without mutable aliases."""
-        if self._artifact is None:
-            raise RuntimeError("SkyulfModelSetPythonModel.load_context() was not called.")
-        return validated_transport(
-            getattr(self, "_input_transport", None),
-            ((column.name, column.dtype) for column in self._artifact.manifest.input_schema),
-        )
+        self._validate_loaded(load_model_set(path), context)
 
     def predict(
         self, context: Any, model_input: pd.DataFrame, params: dict[str, Any] | None = None
     ) -> pd.DataFrame:
         """Score one bounded whole frame using explicit, preserved record keys."""
-        del context
-        if self._artifact is None:
-            raise RuntimeError("SkyulfModelSetPythonModel.load_context() was not called.")
-        if not isinstance(model_input, pd.DataFrame):
-            raise TypeError("Skyulf model set pyfunc requires a pandas DataFrame.")
-        policy = saved_online_policy(
-            getattr(self, "_online_policy", None),
-            {column.name: column.dtype for column in self._artifact.manifest.input_schema},
-        )
-        validate_online_features(model_input, policy)
-        spark_output = require_spark_output(params, getattr(self, "_safety_certificate", None))
-        model_input = decode_frame(model_input, self.input_transport())
-        model_input = restore_nullable_dtypes(
-            model_input,
-            ((column.name, column.dtype) for column in self._artifact.manifest.input_schema),
-        )
-        result = score_prediction_batches(
-            model_input, partial(predict_model_set, artifact=self._artifact), params, spark_output
-        )
-        return prepare_spark_output(
-            result,
-            model_set_output_schema(self._artifact),
-            spark_output,
-            nullable=nullable_outputs(self._artifact),
-            record_key_columns=self._artifact.manifest.record_key_columns,
-        )
+        return self._predict(model_input, params, predict_model_set)
 
 
 def log_model_set(
@@ -176,12 +107,18 @@ def model_set_save_options(
     artifact: ModelSetArtifact, directory: Path, *, online_policy: OnlineFeaturePolicy | None = None
 ) -> dict[str, Any]:
     """Build the identical set wrapper and immutable evidence for every logger."""
-    transport = transport_spec(
-        (column.name, column.dtype) for column in artifact.manifest.input_schema
-    )
-    certificate = optional_partition_certificate(artifact)
+    transport = transport_spec(artifact_inputs(artifact))
+    component_pins: dict[str, list[str]] = {}
+
+    def collect_pins(branch: str, manifest: FittedPipelineManifest) -> None:
+        """Retain only dependency strings, even if Spark rejects this component."""
+        component_pins[branch] = manifest_requirements(manifest)
+
+    certificate = optional_partition_certificate(artifact, on_manifest=collect_pins)
+    # Optional certification also catches integrity errors. Fail closed before using pins.
+    verify_model_set_files(artifact)
     options, source_sha256 = pyfunc_environment(
-        directory, _set_requirements(artifact), spark_certified=bool(certificate)
+        directory, _set_requirements(artifact, component_pins), spark_certified=bool(certificate)
     )
     return {
         **options,
@@ -210,17 +147,10 @@ def _signature(artifact: ModelSetArtifact, *, spark_certified: bool = False) -> 
     """Require an exact MLflow scalar representation for every input and output."""
     from mlflow.models import ModelSignature  # noqa: PLC0415  # ty: ignore[unresolved-import]
 
-    transport = transport_spec(
-        (column.name, column.dtype) for column in artifact.manifest.input_schema
-    )
-    encoded = transport["columns"] if transport else {}
-
+    inputs = signature_inputs(artifact_inputs(artifact))
     options = {"params": spark_output_params()} if spark_certified else {}
     return ModelSignature(
-        inputs=column_schema(
-            (c.name, "string" if c.name in encoded else normalized_dtype(c.dtype))
-            for c in artifact.manifest.input_schema
-        ),
+        inputs=column_schema(inputs),
         outputs=column_schema(
             (c.name, normalized_dtype(c.dtype)) for c in model_set_output_schema(artifact)
         ),
@@ -228,11 +158,16 @@ def _signature(artifact: ModelSetArtifact, *, spark_certified: bool = False) -> 
     )
 
 
-def _set_requirements(artifact: ModelSetArtifact) -> list[str]:
+def _set_requirements(
+    artifact: ModelSetArtifact, component_pins: dict[str, list[str]] | None = None
+) -> list[str]:
     """Merge component and captured composition pins without producer URLs or conflicts."""
     requirements: dict[str, str] = {}
     for component in artifact.manifest.components:
-        pins = pip_requirements(load_pipeline(artifact.directory / "components" / component.branch))
+        pins = component_pins.get(component.branch) if component_pins is not None else None
+        if pins is None:
+            path = artifact.directory / "components" / component.branch
+            pins = manifest_requirements(load_pipeline(path).manifest)
         _merge_requirements(requirements, pins)
     source = read_bounded_artifact(artifact.directory / "composition.py", MAX_PROJECT_SOURCE_BYTES)
     _merge_requirements(requirements, source_project_requirements(source.decode("utf-8")))
@@ -270,14 +205,8 @@ def read_registered_model_set_manifest(
 ) -> Any:
     """Verify a registered set's bytes and digest without loading its component pipelines."""
     client = _checked_set_reference(resolved, tracking_uri, registry_uri)
-    with downloaded_registered_payload(mlflow, client, resolved, tracking_uri, "model_set") as (
-        local,
-        model,
-    ):
-        local, model, _ = unwrap_feature_package(local, model)
-        manifest = read_model_set_manifest(
-            packaged_artifact_path(local, model.flavors, "model_set")
-        )
+    with downloaded_model_set_path(mlflow, client, resolved, tracking_uri) as (path, _):
+        manifest = read_model_set_manifest(path)
     if manifest.set_sha256 != resolved.digest:
         raise ValueError("Registered model set digest differs from resolved identity.")
     return manifest
@@ -291,12 +220,8 @@ def load_registered_model_set(
 ) -> ModelSetArtifact:
     """Load one concrete trusted set and verify package kind and complete digest."""
     client = _checked_set_reference(resolved, tracking_uri, registry_uri)
-    with downloaded_registered_payload(mlflow, client, resolved, tracking_uri, "model_set") as (
-        local,
-        model,
-    ):
-        local, model, feature_lookup_json = unwrap_feature_package(local, model)
-        artifact = load_model_set(packaged_artifact_path(local, model.flavors, "model_set"))
+    with downloaded_model_set_path(mlflow, client, resolved, tracking_uri) as (path, binding):
+        artifact = load_model_set(path)
         if artifact.manifest.set_sha256 != resolved.digest:
             raise ValueError("Loaded model set digest differs from resolved identity.")
-        return replace(artifact, feature_lookup_json=feature_lookup_json)
+        return replace(artifact, feature_lookup_json=binding)

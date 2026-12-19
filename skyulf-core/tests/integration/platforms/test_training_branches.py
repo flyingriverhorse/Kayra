@@ -1,5 +1,6 @@
 """Pinned multi-target training preserves independent candidates and failure evidence."""
 
+import hashlib
 import json
 from copy import deepcopy
 from dataclasses import replace
@@ -70,6 +71,13 @@ def test_prepare_validates_all_configs_before_source_or_registry(workflow_config
         branches.prepare_training_branches(spark, configs)
     spark.sql.assert_not_called()
     champion.assert_not_called()
+
+
+def test_branch_plan_digest_preserves_saved_utf8_identity():
+    """Existing runs must still match when a project contains non-ASCII labels."""
+    plan = {"version": 1, "branches": [{"target": "satış", "name": "gelir"}]}
+    saved = '{"branches":[{"name":"gelir","target":"satış"}],"version":1}'
+    assert branches.branch_plan_digest(plan) == hashlib.sha256(saved.encode("utf-8")).hexdigest()
 
 
 def test_latest_resolved_once_and_plan_roundtrips(workflow_config, monkeypatch):

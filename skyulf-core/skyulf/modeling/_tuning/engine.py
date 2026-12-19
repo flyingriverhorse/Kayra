@@ -6,9 +6,7 @@ modules: ``params`` (search-space cleaning + estimator instantiation),
 ``splitters`` (CV splitter construction), ``metrics`` (metric validation +
 scorer resolution), ``grid_random`` (the grid/random fold loop), ``refit``
 (best-model refit + decision-threshold tuning), and ``strategies/``
-(halving, optuna, and the shared searcher runner). The underscored methods
-kept on ``TuningCalculator`` are one-line delegates preserved for the
-existing test surface.
+(halving, optuna, and the shared searcher runner).
 """
 
 from __future__ import annotations
@@ -22,28 +20,29 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import pandas as pd
-from sklearn.exceptions import ConvergenceWarning
 from sklearn.pipeline import Pipeline
-
-from .._cv_weights import fit_preprocessor
-
-try:
-    from sklearn.utils import get_tags
-except ImportError:  # sklearn 1.4/1.5 remain supported by the standalone package.
-    get_tags = None
+from sklearn.utils import get_tags
 
 from ..._validation import raise_invalid_choice
 from ...engines import SkyulfDataFrame
 from ...engines.sklearn_bridge import SklearnBridge
 from .._class_weights import constructor_accepts_class_weight, split_class_weight_params
-from .._cv_weights import preflight_weights, prepare_weights, search_weights, weight_kwargs
+from .._cv_weights import (
+    fit_preprocessor,
+    preflight_weights,
+    prepare_weights,
+    search_weights,
+    weight_kwargs,
+)
 from .._evaluation.thresholds import apply_thresholds
 from .._sample_weights import SampleWeightError
 from ..base import BaseModelApplier, BaseModelCalculator
 from ..cross_validation import _sort_by_time
 from ..pruning import resolve_pruning_plan, unsupported_pruning_reason
+from ..sklearn_wrapper import _convergence_warnings
 from . import splitters
 from .cv_policy import (
+    FrozenSplit,
     policy_splitter,
     prediction_features,
     prepare_policy_data,
@@ -51,9 +50,9 @@ from .cv_policy import (
     validate_holdout_metadata,
 )
 from .fold_pipeline import FoldAwareModelStep
-from .grid_random import fit_and_score_candidate_fold, run_grid_or_random_search
+from .grid_random import run_grid_or_random_search
 from .history_policy import has_temporal_history, uses_history_policy
-from .metrics import is_multiclass_target, resolve_metric, resolve_scorer
+from .metrics import resolve_metric, resolve_scorer
 from .nested import run_nested_search
 from .nested_threshold import remap_nested_thresholds
 from .params import (
@@ -62,46 +61,19 @@ from .params import (
     normalize_logistic_search_config,
     seed_params,
 )
-from .refit import refit_best_model, resolve_threshold_metric, tune_decision_thresholds
+from .refit import refit_best_model, tune_decision_thresholds
 from .reporter import ConsoleTrialReporter
 from .schemas import TuningConfig, TuningResult
 from .strategies import halving as _halving
 from .strategies import optuna as _optuna_strategy
 from .strategies import runner as _runner
-from .strategies.optuna import _ensure_optuna_loaded, _optuna_state, _OptunaLoadState
 
 if TYPE_CHECKING:
     from ..fold_preprocessing import FoldPreprocessor
 
 logger = logging.getLogger(__name__)
 
-# The optuna lazy-loader state lives in ``strategies/optuna.py``; the names
-# below are re-exported so existing ``engine._optuna_state`` /
-# ``engine._ensure_optuna_loaded`` access keeps working (F-14 compat).
-__all__ = [
-    "TuningApplier",
-    "TuningCalculator",
-    "_OptunaLoadState",
-    "_ensure_optuna_loaded",
-    "_optuna_state",
-]
-
-
-def __getattr__(name: str) -> Any:
-    """Read-only views of the optuna load state under its legacy names (F-14).
-
-    Reads the live module global so tests that replace this module's
-    ``_optuna_state`` binding see their replacement through the views.
-    """
-    if name == "HAS_OPTUNA":
-        return _optuna_state.has_optuna
-    if name == "OptunaSearchCV":
-        return _optuna_state.search_cv
-    if name == "optuna":
-        return _optuna_state.optuna_module
-    if name == "_optuna_load_attempted":
-        return _optuna_state.attempted
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+__all__ = ["TuningApplier", "TuningCalculator"]
 
 
 def _is_raw_validation_array(
@@ -138,10 +110,8 @@ def _align_time_series_validation(
 
 
 def _estimator_allows_nan(estimator: Any) -> bool:
-    """Read estimator capabilities across the supported sklearn tag API versions."""
-    if get_tags is not None:
-        return get_tags(estimator).input_tags.allow_nan
-    return bool(estimator._get_tags()["allow_nan"])
+    """Read native missing-value support from the configured estimator."""
+    return get_tags(estimator).input_tags.allow_nan
 
 
 def _prepare_time_series_data(
@@ -235,12 +205,7 @@ def _report_search_warnings(
     caught: list[warnings.WarningMessage], log_callback: Callable[[str], None] | None
 ) -> None:
     """Summarize search convergence failures and re-emit unrelated warnings."""
-    convergence_count = 0
-    for w in caught:
-        if issubclass(w.category, ConvergenceWarning):
-            convergence_count += 1
-        else:
-            warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
+    convergence_count = sum(1 for _ in _convergence_warnings(caught))
     if convergence_count:
         conv_msg = (
             f"{convergence_count} candidate fit(s) during hyperparameter search did not "
@@ -368,15 +333,6 @@ class TuningCalculator(BaseModelCalculator):
         """
         return self.model_calculator.problem_type
 
-    # ------------------------------------------------------------------
-    # Thin delegates to the split leaf modules (F-18). Kept so the pinned
-    # internal surface — direct calls and monkeypatches in the test suite —
-    # keeps resolving on ``TuningCalculator``.
-    # ------------------------------------------------------------------
-
-    def _clean_search_space(self, search_space: dict[str, Any]) -> dict[str, Any]:
-        return clean_search_space(search_space)
-
     def pruning_support_reason(self, config: TuningConfig) -> str | None:
         """Inspect compatibility with the legacy direct incremental Optuna loop.
 
@@ -435,139 +391,6 @@ class TuningCalculator(BaseModelCalculator):
             preprocessing=preprocessing,
         )
         return {"supported": plan.mode != "none", "mode": plan.mode, "reason": plan.reason}
-
-    @staticmethod
-    def _instantiate_model(model_class: Any, params: dict[str, Any]) -> Any:
-        return instantiate_model(model_class, params)
-
-    def _resolve_scorer(self, metric: str, y: Any) -> Any:
-        return resolve_scorer(metric, y, getattr(self.model_calculator, "problem_type", None))
-
-    @staticmethod
-    def _is_multiclass_target(y: Any) -> bool:
-        return is_multiclass_target(y)
-
-    def _refit_best_model(
-        self,
-        tuning_result: TuningResult,
-        tuning_config: TuningConfig,
-        X_np: Any,
-        y_np: Any,
-        log_callback: Callable[[str], None] | None,
-        iteration_callback: Callable[..., None] | None = None,
-        sample_weight: Any = None,
-    ) -> Any:
-        return refit_best_model(
-            self.model_calculator,
-            tuning_result,
-            tuning_config,
-            X_np,
-            y_np,
-            log_callback,
-            iteration_callback,
-            **weight_kwargs(sample_weight),
-        )
-
-    def _resolve_threshold_metric(
-        self,
-        metric_name: str,
-        log_callback: Callable[[str], None] | None,
-        pos_label: Any = None,
-    ) -> tuple[Callable[[Any, Any], float], str]:
-        return resolve_threshold_metric(metric_name, log_callback, pos_label)
-
-    def _tune_decision_thresholds(
-        self,
-        model: Any,
-        tuning_result: TuningResult,
-        tuning_config: TuningConfig,
-        validation_data: tuple[Any, Any] | None,
-        log_callback: Callable[[str], None] | None,
-    ) -> None:
-        tune_decision_thresholds(
-            self.model_calculator,
-            model,
-            tuning_result,
-            tuning_config,
-            validation_data,
-            log_callback,
-        )
-
-    def _fit_and_score_candidate_fold(
-        self,
-        candidate_idx: int,
-        fold_idx: int,
-        params: dict[str, Any],
-        model_class: Any,
-        cv: Any,
-        X_any: Any,
-        y_any: Any,
-        X_arr: Any,
-        y_arr: Any,
-        train_idx: Any,
-        val_idx: Any,
-        metric: str,
-        log_callback: Callable[[str], None] | None,
-        preprocessing: FoldPreprocessor | None = None,
-        fold_errors: list[str] | None = None,
-        seed_params_overlay: dict[str, Any] | None = None,
-        sample_weight: Any = None,
-    ) -> float:
-        return fit_and_score_candidate_fold(
-            candidate_idx,
-            fold_idx,
-            params,
-            model_class,
-            cv,
-            X_any,
-            y_any,
-            X_arr,
-            y_arr,
-            train_idx,
-            val_idx,
-            metric,
-            log_callback,
-            preprocessing,
-            fold_errors,
-            seed_params_overlay,
-            model_calculator=self.model_calculator,
-            **weight_kwargs(sample_weight),
-        )
-
-    def _run_grid_or_random_search(
-        self,
-        X_for_search: Any,
-        y_for_search: Any,
-        config: TuningConfig,
-        model_class: Any,
-        cv: Any,
-        metric: str,
-        progress_callback: Callable[[int, int, float | None, dict | None], None] | None,
-        log_callback: Callable[[str], None] | None,
-        preprocessing: FoldPreprocessor | None = None,
-        sample_weight: Any = None,
-    ) -> TuningResult:
-        return run_grid_or_random_search(
-            X_for_search,
-            y_for_search,
-            config,
-            model_class,
-            cv,
-            metric,
-            progress_callback,
-            log_callback,
-            preprocessing,
-            model_calculator=self.model_calculator,
-            **weight_kwargs(sample_weight),
-        )
-
-    @staticmethod
-    def _collect_trials(searcher: Any, config: TuningConfig) -> list[dict[str, Any]]:
-        return _runner.collect_trials(searcher, config)
-
-    @staticmethod
-    def _strip_model_prefix(params: Any) -> Any:
-        return _runner.strip_model_prefix(params)
 
     # ------------------------------------------------------------------
     # Config + input validation (kept on the orchestrator).
@@ -897,19 +720,22 @@ class TuningCalculator(BaseModelCalculator):
         preprocessing_frames: tuple[Any, Any] | None,
         validation_data: tuple[Any, Any] | None,
         validation_frames: tuple[Any, Any] | None,
+        cv_override: Any,
+        split_metadata: dict[str, np.ndarray] | None,
     ) -> tuple[Any, Any, Any]:
         """Build holdout frame splits when available, otherwise the configured CV splitter."""
+        if validation_data is None and type(cv_override) is FrozenSplit:
+            return cv_override, X, y
         # Holdout tuning with per-fold preprocessing refit: the train and
         # validation frames are concatenated (train rows masked -1 in a
         # PredefinedSplit) so every strategy refits the chain on train rows
         # only and scores candidates against the untouched validation split.
-        holdout_refit = (
+        if (
             preprocessing is not None
             and validation_data is not None
             and preprocessing_frames is not None
             and validation_frames is not None
-        )
-        if holdout_refit and preprocessing_frames is not None and validation_frames is not None:
+        ):
             cv, X_for_search, y_for_search = splitters.build_predefined_split_cv_frames(
                 preprocessing_frames, validation_frames
             )
@@ -917,6 +743,10 @@ class TuningCalculator(BaseModelCalculator):
             cv, X_for_search, y_for_search = splitters.build_cv_splitter(
                 X, y, config, validation_data, self.model_calculator.problem_type
             )
+        if cv_override is not None:
+            cv = cv_override
+        elif split_metadata is not None:
+            cv = policy_splitter(config, self.problem_type, y, split_metadata)
         return cv, X_for_search, y_for_search
 
     def _run_searcher_and_collect_results(
@@ -1061,9 +891,16 @@ class TuningCalculator(BaseModelCalculator):
         # If validation data is provided, use PredefinedSplit to train on X and validate on validation_data
         # Otherwise use CV
         cv, X_for_search, y_for_search = self._prepare_search_splitter(
-            X, y, config, preprocessing, preprocessing_frames, validation_data, validation_frames
+            X,
+            y,
+            config,
+            preprocessing,
+            preprocessing_frames,
+            validation_data,
+            validation_frames,
+            cv_override,
+            split_metadata,
         )
-        cv = _effective_search_cv(cv, cv_override, config, self.problem_type, y, split_metadata)
 
         sample_weight = search_weights(sample_weight, len(X_for_search))
         preflight_weights(sample_weight, cv, X_for_search, y_for_search)
@@ -1258,17 +1095,6 @@ def _policy_search_data(
             sample_weight = sample_weight[positions]
         frames = (X, y) if preprocessing is not None else None
     return X, y, frames, metadata, sample_weight
-
-
-def _effective_search_cv(
-    default: Any, override: Any, config: TuningConfig, problem_type: str, y: Any, metadata: Any
-) -> Any:
-    """Use verified nested folds or metadata-aware ordinary folds across every strategy."""
-    if override is not None:
-        return override
-    if metadata is not None:
-        return policy_splitter(config, problem_type, y, metadata)
-    return default
 
 
 def _record_feature_exclusions(result: TuningResult, original: tuple[str, ...], X: Any) -> None:

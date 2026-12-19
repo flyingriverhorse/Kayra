@@ -8,10 +8,10 @@ saved predictions (performance), and can request guarded retraining. Results are
 saved in one shared Delta store and shown on one shared dashboard. It works the
 same for single-model, competition and model-set projects.
 
-Monitoring is optional. It runs only when the project has a monitoring
-destination and `monitoring_enabled: "true"`. Setup asks for the destination;
-a blank answer creates a project that trains and scores without monitoring. See
-[the setup questions](databricks_project_setup.md#monitoring-destination).
+To train and score without monitoring, choose `monitoring: "false"` at setup.
+With monitoring on, a blank schema selects `skyulf_monitoring`. See
+[the setup questions](databricks_project_setup.md#monitoring-destination) and
+[how the destination and enable flag interact](databricks_monitoring_setup.md#if-no-destination-is-set).
 
 ## How monitoring runs
 

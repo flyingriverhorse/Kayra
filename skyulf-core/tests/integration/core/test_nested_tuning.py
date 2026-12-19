@@ -11,7 +11,8 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 from skyulf.modeling._tuning.engine import TuningCalculator
-from skyulf.modeling._tuning.schemas import TuningConfig
+from skyulf.modeling._tuning.nested import _outer_score
+from skyulf.modeling._tuning.schemas import TuningConfig, TuningResult
 from skyulf.preprocessing.fold_adapter import FeatureEngineerFoldAdapter
 from skyulf.registry import NodeRegistry
 
@@ -22,6 +23,127 @@ def regression_rows() -> tuple[pd.DataFrame, pd.Series]:
     X = pd.DataFrame(rng.normal(size=(72, 4)), columns=list("abcd"))
     y = pd.Series(2 * X.a - X.b + rng.normal(size=72), name="target")
     return X, y
+
+
+@pytest.mark.parametrize("strategy", ["grid", "random"])
+def test_nested_replays_without_discarded_splitters_or_full_frames(monkeypatch, strategy):
+    """Verified folds already carry every index needed by both candidate searches."""
+    from skyulf.modeling._tuning import splitters
+
+    X, y = regression_rows()
+    builds = []
+    conversions = []
+    build = splitters.build_cv_splitter
+    convert = pd.DataFrame.to_numpy
+
+    def record_build(*args, **kwargs):
+        """Count ordinary splitters that would be replaced by verified folds."""
+        builds.append(1)
+        return build(*args, **kwargs)
+
+    def record_conversion(frame, *args, **kwargs):
+        """Track feature materialization of the whole frame separately from fit slices."""
+        if frame is X:
+            conversions.append(1)
+        return convert(frame, *args, **kwargs)
+
+    monkeypatch.setattr(splitters, "build_cv_splitter", record_build)
+    monkeypatch.setattr(pd.DataFrame, "to_numpy", record_conversion)
+    config = TuningConfig(
+        strategy=strategy,
+        search_space={"alpha": [0.1, 1.0]},
+        n_trials=2,
+        metric="mse",
+        cv_type="nested_cv",
+        cv_folds=3,
+        cv_random_state=11,
+    )
+    progress = []
+    result = TuningCalculator(NodeRegistry.get_calculator("ridge_regression")()).tune(
+        X, y, config, progress_callback=lambda *args: progress.append(args)
+    )
+    assert result.nested_cv is not None
+    assert result.nested_cv["total_trials"] == 8
+    assert [entry[0] for entry in progress] == [1, 2]
+    assert (len(builds), len(conversions)) == (0, 0)
+
+
+@pytest.mark.parametrize("custom", [False, True])
+def test_outer_score_shares_decoding_only_for_named_scorers(custom: bool) -> None:
+    """Outer metrics can reuse decoded targets unless a custom scorer may mutate them."""
+    decodes = []
+
+    class ReversedLabels:
+        """Encode the positive class as zero to exercise probability ordering."""
+
+        def transform(self, X, y):
+            """Reverse the label order without changing row order."""
+            return X, y.map({"yes": 0, "no": 1})
+
+        fit_transform = transform
+
+        def original_target_labels(self, labels):
+            """Track each request to reconstruct the fitted label mapping."""
+            decodes.append(labels.tolist())
+            return np.array(["yes", "no"])[labels]
+
+    def mutating_scorer(model, X, y):
+        """Overwrite the scorer's input after computing its own result."""
+        score = np.mean(model.predict(X) == y)
+        y[:] = "no"
+        return score
+
+    X = pd.DataFrame({"x": [0, 1] * 8})
+    y = pd.Series(["no", "yes"] * 8)
+    metric: Any = mutating_scorer if custom else "roc_auc"
+    score, metrics = _outer_score(
+        TuningCalculator(NodeRegistry.get_calculator("decision_tree_classifier")()),
+        X,
+        y,
+        np.arange(8),
+        np.arange(8, 16),
+        KFold(2),
+        TuningConfig(),
+        TuningResult({}, 1.0, 1, [], scoring_metric=metric),
+        0,
+        ReversedLabels(),
+    )
+    assert score == metrics["accuracy"] == 1.0
+    assert decodes == [[0, 1]] * (2 if custom else 1)
+
+
+@pytest.mark.parametrize(
+    "shuffle,seed,expected", [(True, 11, 1), (False, None, 1), (True, None, 2)]
+)
+def test_nested_final_split_reuses_only_deterministic_preflight(
+    monkeypatch, shuffle, seed, expected
+):
+    """Reuse verified final folds without changing the draws of unseeded searches."""
+    from skyulf.modeling._tuning import nested
+
+    X, y = regression_rows()
+    config = TuningConfig(
+        strategy="grid",
+        search_space={"alpha": [1.0]},
+        metric="mse",
+        cv_type="nested_cv",
+        cv_folds=3,
+        cv_shuffle=shuffle,
+        cv_random_state=seed,
+    )
+    splitter = nested.policy_splitter
+    final_splits = []
+
+    def record(policy, problem_type, labels, metadata):
+        """Track the final full-data partition independently of the outer evaluation."""
+        result = splitter(policy, problem_type, labels, metadata)
+        if policy.cv_folds == 2 and len(labels) == len(y):
+            final_splits.append(result)
+        return result
+
+    monkeypatch.setattr(nested, "policy_splitter", record)
+    TuningCalculator(NodeRegistry.get_calculator("ridge_regression")()).fit(X, y, config)
+    assert len(final_splits) == expected
 
 
 @pytest.mark.parametrize("preprocess", [False, True])

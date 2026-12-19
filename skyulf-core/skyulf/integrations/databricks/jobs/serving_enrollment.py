@@ -183,8 +183,9 @@ def _retire_previous(spark: Any, namespace: str, configs: list[MonitorConfig]) -
     owner = (first.environment, first.project, first.serving_endpoint)
     current = {config.monitor_id for config in configs}
     retired = []
-    for payload in monitoring_store.load_enrolled_models(spark, namespace):
-        config = MonitorConfig.from_dict(payload)
+    for config in monitoring_store.load_project_monitors(
+        spark, namespace, first.environment, first.project
+    ):
         if (
             config.enabled
             and (config.environment, config.project, config.serving_endpoint) == owner

@@ -229,22 +229,18 @@ per-monitor settings; changing the dashboard does not change a measurement.
 | `ks_statistic` | `0.1` | Maximum-CDF-distance effect threshold; finite and positive. |
 | `wasserstein` | `0.1` | Distance normalized by reference standard deviation; finite and positive. |
 | `kl_divergence` | `0.1` | KL effect threshold; finite and positive. |
-| `categorical_top_k` | `50` | Retained reference levels before pooling; integer 1–1,000,000, no larger than `max_category_summaries`. |
+| `categorical_top_k` | `50` | Retained reference levels before pooling; integer 1â€“1,000,000, no larger than `max_category_summaries`. |
 | `id_like_uniqueness` | `0.5` | Maximum distinct/non-null reference ratio for the grouped path; `(0, 1]`. Increase only for known categorical domains. |
-| `max_category_summaries` | `10000` | Maximum distinct categories per population on the grouped path; integer 1–1,000,000. An explicit override also caps exact-category comparisons. |
+| `max_category_summaries` | `10000` | Maximum distinct categories per population on the grouped path; integer 1â€“1,000,000. An explicit override also caps exact-category comparisons. |
 | `psi_moderate` | `0.1` | Moderate severity wording, separate from the PSI alarm threshold. Positive and below `psi_critical`. |
 | `psi_critical` | `0.25` | Critical severity wording. Positive and above `psi_moderate`. |
-| `monitor_max_rows` | Existing observation budget, capped at 1,000,000 | Explicit non-Spark observation row budget; integer 1–1,000,000. |
-| `monitor_max_bytes` | Existing observation budget, capped at 1 GiB | Explicit non-Spark observation byte budget; integer 1–1 GiB. |
-| `missing_markers` | None | Object mapping monitored integer or floating-point feature columns to 1–100 marker values, for example `{"co_gt": [-200]}`. Matching values count as missing in both the reference and the current population. See [missing-value markers](#missing-value-markers). Monitoring only. |
+| `monitor_max_batches` | `100` | [Prediction table history entries per window](databricks_monitoring_enrollment.md), including maintenance operations. Integer 1â€“1,000 for Spark monitoring. |
+| `missing_markers` | None | Object mapping monitored integer or floating-point feature columns to 1â€“100 marker values, for example `{"co_gt": [-200]}`. Matching values count as missing in both the reference and the current population. See [missing-value markers](#missing-value-markers). Monitoring only. |
 
-`monitor_max_rows` and `monitor_max_bytes` override driver materialization budgets,
-not feature thresholds.
-Without them, the producer's budgets remain in effect; direct `MonitorConfig`
-defaults remain 10,000 rows and 64 MiB. Overrides stay within the existing
-1,000,000-row / 1 GiB safety ceilings. For larger observations use Spark monitoring.
-Spark validates these keys but does not impose local row/byte budgets on distributed
-observations. It still bounds category summaries. Very large category limits increase
+Spark accepts `monitor_max_rows` and `monitor_max_bytes` for older configurations
+but does not use them to limit distributed observations. See
+[SDK migration](databricks_monitoring_enrollment.md#library-api-and-spark-migration).
+Very large category limits increase
 driver memory for count summaries; a large top K also enlarges the statistical test's
 contingency table and its diagnostic details. Increase them only as needed.
 
@@ -255,12 +251,12 @@ variables:
     {"psi": 0.2, "categorical_top_k": 30,
      "id_like_uniqueness": 0.75, "max_category_summaries": 20000,
      "psi_moderate": 0.15, "psi_critical": 0.3,
-     "monitor_max_rows": 200000, "monitor_max_bytes": 268435456}
+     "monitor_max_batches": 250}
 ```
 
 The same dictionary, without `missing_markers`, can be passed to
 `DriftCalculator(...).calculate_drift(...)`, which rejects that key;
-row/byte keys are consumed by monitoring enrollment only. Category evidence names
+history limits apply only to monitoring. Category evidence names
 reflect the chosen K, for example `chi_square_top30_other`. Increasing K preserves
 more rare labels but increases summary work and can make sparse evidence harder
 to establish. Changing severity bands changes suggestions, not the independent

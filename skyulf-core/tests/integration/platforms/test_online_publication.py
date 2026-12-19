@@ -174,6 +174,7 @@ def test_setup_rejects_incompatible_mapped_keys(api, endpoint_publication, failu
     [
         "missing",
         "multiple",
+        "multiple_catalogs",
         "wrong_store",
         "wrong_delta",
         "wrong_uc",
@@ -192,6 +193,17 @@ def test_setup_rejects_invalid_or_ambiguous_publication(api, endpoint_publicatio
             table,
             SimpleNamespace(full_name="main.other.copy", properties=table.properties),
         ]
+    elif failure == "multiple_catalogs":
+        duplicate = SimpleNamespace(
+            full_name="other.online.copy", properties={"source_table": spec.source_table.upper()}
+        )
+        workspace.catalogs.list.return_value = [
+            SimpleNamespace(name="main"),
+            SimpleNamespace(name="system", catalog_type="SYSTEM_CATALOG"),
+            SimpleNamespace(name="other"),
+        ]
+        copies = {"main": [table], "other": [duplicate]}
+        workspace.tables.list.side_effect = lambda catalog_name, **kwargs: copies[catalog_name]
     elif failure == "wrong_store":
         synced.effective_database_instance_name = "other-store"
     elif failure == "wrong_delta":

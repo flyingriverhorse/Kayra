@@ -37,6 +37,14 @@ def prepare(monkeypatch, receipt, *, values=None, recovery=False):
     return output, published, dbutils
 
 
+def test_native_handoff_counts_escaped_request_bytes(monkeypatch):
+    """The JSON string passed to a native child job must itself fit the task limit."""
+    receipt = spark_request(noop=False, has_saved_batch=True, note='"' * 16000)
+    assert len(json.dumps(receipt)) < 48 * 1024
+    with pytest.raises(ValueError, match="48 KiB"):
+        prepare(monkeypatch, receipt)
+
+
 @pytest.mark.parametrize("recovery", [False, True])
 @pytest.mark.parametrize("noop", [False, True])
 def test_native_handoff_preserves_successful_receipt(monkeypatch, recovery, noop):

@@ -1,10 +1,22 @@
 """Tests for skyulf.modeling._evaluation.thresholds (optimize_thresholds/apply_thresholds)."""
 
+from unittest.mock import Mock, patch
+
 import numpy as np
 import pytest
 from sklearn.metrics import f1_score
 
 from skyulf.modeling._evaluation.thresholds import apply_thresholds, optimize_thresholds
+
+
+def test_inferred_binary_labels_are_scanned_once():
+    """Reusing observed labels must preserve every metric call and the central tie-break."""
+    metric = Mock(return_value=1.0)
+    with patch.object(np, "unique", wraps=np.unique) as unique:
+        result = optimize_thresholds(["yes", "no"], [[0.1, 0.9], [0.8, 0.2]], metric, grid_points=9)
+    unique.assert_called_once()
+    assert metric.call_count == 9
+    assert result == {"no": 0.5, "yes": 0.5}
 
 
 @pytest.mark.parametrize("invalid", [0.0, -0.1, float("nan"), float("inf"), -float("inf")])
@@ -209,6 +221,19 @@ def test_optimize_thresholds_all_tied_candidates_warn(caplog):
 
     assert thresholds == {0: 0.5, 1: 0.5}
     assert any("degenerate" in message for message in caplog.messages)
+
+
+def test_tied_grid_warning_reports_selected_threshold(caplog):
+    """An even grid omits 0.5, so the warning must name the cutoff used for predictions."""
+    y_true = np.array([0, 1])
+    y_proba = np.array([[1.0, 0.0], [0.0, 1.0]])
+
+    thresholds = optimize_thresholds(
+        y_true, y_proba, metric=f1_score, classes=[0, 1], grid_points=2
+    )
+
+    assert thresholds[1] in (1 / 3, 2 / 3)
+    assert any(f"Selected threshold {thresholds[1]}" in message for message in caplog.messages)
 
 
 def test_optimize_thresholds_stays_quiet_when_the_grid_discriminates(caplog):

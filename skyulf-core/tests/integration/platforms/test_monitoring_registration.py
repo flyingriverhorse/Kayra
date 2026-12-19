@@ -7,6 +7,50 @@ import pytest
 from test_monitoring_config import performance_policy
 
 
+@pytest.mark.parametrize("multiple", [False, True])
+def test_monitoring_request_checks_serialized_task_value_size(multiple):
+    """Count escaped Unicode and the entire request, excluding unrelated scoring history."""
+    from skyulf.integrations.databricks.observability.monitoring.monitoring_registration import (
+        publish_monitoring_request,
+    )
+
+    dbutils = Mock()
+    config = {"project": "PrÃ¼fung"}
+    binding = {"configs": [{}, config]} if multiple else {"config": config}
+    payload = {
+        "monitoring": {"inventory_table": "ops.test.model_inventory", **binding},
+        "result": {"manifest": {"set_history": "x" * 50000}},
+    }
+    expected = {
+        "namespace": "ops.test",
+        **binding,
+        "commit_version": None,
+        "noop": False,
+        "has_saved_batch": True,
+    }
+    config["project"] += "x" * (48 * 1024 - len(json.dumps(expected).encode()))
+    publish_monitoring_request(dbutils, payload)
+    dbutils.jobs.taskValues.set.assert_called_once_with(key="monitoring_request", value=expected)
+    dbutils.jobs.taskValues.set.reset_mock()
+    config["project"] += "x"
+    with pytest.raises(ValueError, match="48 KiB"):
+        publish_monitoring_request(dbutils, payload)
+    dbutils.jobs.taskValues.set.assert_not_called()
+
+
+def test_monitoring_request_rejects_nonfinite_values():
+    """Invalid monitoring JSON must not be handed to the task service."""
+    from skyulf.integrations.databricks.observability.monitoring.monitoring_registration import (
+        publish_monitoring_request,
+    )
+
+    dbutils = Mock()
+    registration = {"inventory_table": "ops.test.model_inventory", "config": {"x": float("nan")}}
+    with pytest.raises(ValueError, match="JSON"):
+        publish_monitoring_request(dbutils, {"monitoring": registration})
+    dbutils.jobs.taskValues.set.assert_not_called()
+
+
 @pytest.mark.parametrize(
     ("count", "scoring_noop", "expected_noop", "saved_batch"),
     [
@@ -135,7 +179,12 @@ def test_automatic_enrollment_preserves_custom_drift_thresholds(monkeypatch, ver
     from skyulf.integrations.databricks.observability.monitoring import (
         monitoring_registration as registration,
     )
+    from skyulf.integrations.databricks.observability.monitoring.spark import (
+        spark_monitoring_reference,
+    )
 
+    prepare = Mock()
+    monkeypatch.setattr(spark_monitoring_reference, "prepare_spark_monitoring_reference", prepare)
     enroll = Mock()
     monkeypatch.setattr(registration, "enroll_monitor", enroll)
     values = settings(monitoring_drift_thresholds='{"psi": 0.35, "ks_statistic": 0.15}')
@@ -161,6 +210,7 @@ def test_automatic_enrollment_preserves_custom_drift_thresholds(monkeypatch, ver
         values,
         {"result": {"selected_model_name": "models.risk.model", "selected_model_version": version}},
     )
+    assert prepare.call_count == 1
     assert result is not None
     assert result["config"]["thresholds"] == {"psi": 0.35, "ks_statistic": 0.15}
     assert len(enroll.call_args_list) == 2
@@ -200,7 +250,7 @@ def test_invalid_thresholds_block_scoring_before_inference(monkeypatch, raw):
     run.assert_not_called()
 
 
-@pytest.mark.parametrize("engine", ["local", "spark"])
+@pytest.mark.parametrize("engine", [None, "spark"])
 def test_json_limits_reach_enrollment_without_changing_spark_budgets(engine):
     """The existing Bundle JSON variable must carry overrides into the registered configuration."""
     from skyulf.integrations.databricks.observability.monitoring import (
@@ -211,18 +261,22 @@ def test_json_limits_reach_enrollment_without_changing_spark_budgets(engine):
         "categorical_top_k": 20,
         "id_like_uniqueness": 0.75,
         "monitor_max_rows": 200_000,
+        "monitor_max_batches": 101,
         "monitor_max_bytes": 256 * 1024**2,
     }
     config = registration.build_monitor_enrollment_config(
         workflow(),
         settings(
-            monitoring_execution_engine=engine, monitoring_drift_thresholds=json.dumps(overrides)
+            monitoring_drift_thresholds=json.dumps(overrides),
+            **({"monitoring_execution_engine": engine} if engine else {}),
         ),
         "1",
     )
     assert config.thresholds == overrides
-    assert config.max_rows == (200_000 if engine == "local" else 10000)
-    assert config.max_bytes == (256 * 1024**2 if engine == "local" else 64 * 1024**2)
+    assert config.max_batches == 101
+    assert type(config).from_dict(config.payload()) == config
+    assert config.max_rows == 10000
+    assert config.max_bytes == 64 * 1024**2
 
 
 def settings(**changes):
@@ -333,7 +387,7 @@ def test_registration_pins_scored_version_not_mutable_alias(monkeypatch):
     assert config.model_version == "7" and config.model_alias is None
     assert config.prediction_table == "outputs.risk.predictions_v7"
     assert config.source_table == "features.risk.source"
-    assert config.max_bytes == 4 * 1024 * 1024
+    assert config.max_bytes == 64 * 1024 * 1024
     assert result is not None
     assert result["monitor_id"] == config.monitor_id
 

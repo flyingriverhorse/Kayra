@@ -23,30 +23,19 @@ except ImportError:
     XGBOOST_AVAILABLE = False
 
 try:
-    import lightgbm as _lgb  # ty: ignore[unresolved-import]
     from lightgbm import LGBMRegressor  # ty: ignore[unresolved-import]
 
+    from . import _lightgbm
+
+    _SilentLgbmLogger = _lightgbm.SilentLgbmLogger
     LIGHTGBM_AVAILABLE = True
-
-    # LightGBM 4.x emits C++ stderr warnings ("No further splits with positive
-    # gain", auto col-wise info, etc.) that the `verbose=-1` constructor param
-    # does not always silence. Register a no-op logger so all native messages
-    # are intercepted by Python and dropped. Safe to call multiple times.
-    class _SilentLgbmLogger:
-        def info(self, msg: str) -> None:
-            pass
-
-        def warning(self, msg: str) -> None:
-            pass
-
-    _lgb.register_logger(_SilentLgbmLogger())  # ty: ignore[unresolved-attribute]
 except ImportError:
     LIGHTGBM_AVAILABLE = False
 
 from ..core.meta.decorators import node_meta
 from ..registry import NodeRegistry
+from . import _model_defaults
 from ._boosting_progress import LightGBMIterationAdapter, XgboostIterationAdapter
-from ._lightgbm import resolve_sampling_frequency
 from .sklearn_wrapper import SklearnApplier, SklearnCalculator
 
 
@@ -134,7 +123,7 @@ class RandomForestRegressorApplier(SklearnApplier):
     name="Random Forest Regressor",
     category="Modeling",
     description="Ensemble of decision trees for regression.",
-    params={"n_estimators": 50, "max_depth": 10, "min_samples_split": 5},
+    params=_model_defaults.RANDOM_FOREST.copy(),
     tags=["regression"],
     learns_from_data=True,
 )
@@ -151,13 +140,7 @@ class RandomForestRegressorCalculator(SklearnCalculator):
         """
         super().__init__(
             model_class=RandomForestRegressor,
-            default_params={
-                "n_estimators": 50,
-                "max_depth": 10,
-                "min_samples_split": 5,
-                "min_samples_leaf": 2,
-                "n_jobs": -1,
-            },
+            default_params=_model_defaults.RANDOM_FOREST_FIT.copy(),
             problem_type="regression",
         )
 
@@ -244,7 +227,7 @@ class SVRApplier(SklearnApplier):
     name="Support Vector Regressor",
     category="Modeling",
     description="Epsilon-Support Vector Regression.",
-    params={"C": 1.0, "kernel": "rbf", "gamma": "scale"},
+    params=_model_defaults.SVM.copy(),
     tags=["requires_scaling", "regression"],
     learns_from_data=True,
 )
@@ -261,7 +244,7 @@ class SVRCalculator(SklearnCalculator):
         """
         super().__init__(
             model_class=SVR,
-            default_params={"C": 1.0, "kernel": "rbf", "gamma": "scale"},
+            default_params=_model_defaults.SVM.copy(),
             problem_type="regression",
         )
 
@@ -277,7 +260,7 @@ class KNeighborsRegressorApplier(SklearnApplier):
     name="K-Neighbors Regressor",
     category="Modeling",
     description="Regression based on k-nearest neighbors.",
-    params={"n_neighbors": 5, "weights": "uniform", "algorithm": "auto"},
+    params=_model_defaults.K_NEIGHBORS.copy(),
     tags=["requires_scaling", "regression"],
     learns_from_data=True,
 )
@@ -293,12 +276,7 @@ class KNeighborsRegressorCalculator(SklearnCalculator):
         """
         super().__init__(
             model_class=KNeighborsRegressor,
-            default_params={
-                "n_neighbors": 5,
-                "weights": "uniform",
-                "algorithm": "auto",
-                "n_jobs": -1,
-            },
+            default_params=_model_defaults.K_NEIGHBORS_FIT.copy(),
             problem_type="regression",
         )
 
@@ -352,7 +330,7 @@ class GradientBoostingRegressorApplier(SklearnApplier):
     name="Gradient Boosting Regressor",
     category="Modeling",
     description="Gradient Boosting for regression.",
-    params={"n_estimators": 100, "learning_rate": 0.1, "max_depth": 3},
+    params=_model_defaults.GRADIENT_BOOSTING.copy(),
     tags=["regression"],
     learns_from_data=True,
 )
@@ -367,11 +345,7 @@ class GradientBoostingRegressorCalculator(SklearnCalculator):
         """
         super().__init__(
             model_class=GradientBoostingRegressor,
-            default_params={
-                "n_estimators": 100,
-                "learning_rate": 0.1,
-                "max_depth": 3,
-            },
+            default_params=_model_defaults.GRADIENT_BOOSTING.copy(),
             problem_type="regression",
         )
 
@@ -387,7 +361,7 @@ class AdaBoostRegressorApplier(SklearnApplier):
     name="AdaBoost Regressor",
     category="Modeling",
     description="An AdaBoost regressor.",
-    params={"n_estimators": 50, "learning_rate": 1.0},
+    params=_model_defaults.ADA_BOOST.copy(),
     tags=["regression"],
     learns_from_data=True,
 )
@@ -404,10 +378,7 @@ class AdaBoostRegressorCalculator(SklearnCalculator):
         """
         super().__init__(
             model_class=AdaBoostRegressor,
-            default_params={
-                "n_estimators": 50,
-                "learning_rate": 1.0,
-            },
+            default_params=_model_defaults.ADA_BOOST.copy(),
             problem_type="regression",
         )
 
@@ -423,7 +394,7 @@ class ExtraTreesRegressorApplier(SklearnApplier):
     name="Extra Trees Regressor",
     category="Modeling",
     description="Extremely randomised trees — faster than Random Forest, often comparably accurate.",
-    params={"n_estimators": 100, "max_depth": None, "min_samples_split": 2},
+    params=_model_defaults.EXTRA_TREES.copy(),
     tags=["regression"],
     learns_from_data=True,
 )
@@ -442,9 +413,7 @@ class ExtraTreesRegressorCalculator(SklearnCalculator):
         super().__init__(
             model_class=ExtraTreesRegressor,
             default_params={
-                "n_estimators": 100,
-                "max_depth": None,
-                "min_samples_split": 2,
+                **_model_defaults.EXTRA_TREES,
                 "min_samples_leaf": 1,
                 "criterion": "squared_error",
                 "bootstrap": False,
@@ -465,7 +434,7 @@ class HistGradientBoostingRegressorApplier(SklearnApplier):
     name="Hist Gradient Boosting Regressor",
     category="Modeling",
     description="Histogram-based gradient boosting — sklearn's fast LightGBM-style implementation.",
-    params={"max_iter": 100, "learning_rate": 0.1, "max_leaf_nodes": 31},
+    params=_model_defaults.HIST_GRADIENT_BOOSTING.copy(),
     tags=["regression"],
     learns_from_data=True,
 )
@@ -483,15 +452,7 @@ class HistGradientBoostingRegressorCalculator(SklearnCalculator):
         """
         super().__init__(
             model_class=HistGradientBoostingRegressor,
-            default_params={
-                "max_iter": 100,
-                "learning_rate": 0.1,
-                "max_leaf_nodes": 31,
-                "max_depth": None,
-                "min_samples_leaf": 20,
-                "l2_regularization": 0.0,
-                "max_bins": 255,
-            },
+            default_params=_model_defaults.HIST_GRADIENT_BOOSTING_FIT.copy(),
             problem_type="regression",
         )
 
@@ -504,7 +465,7 @@ if LIGHTGBM_AVAILABLE:
 
         def _process_params(self, stage: str) -> dict[str, Any]:
             """Apply the sampling policy without mutating cloneable constructor state."""
-            return resolve_sampling_frequency(super()._process_params(stage))
+            return _lightgbm.resolve_sampling_frequency(super()._process_params(stage))
 
     class LGBMRegressorApplier(SklearnApplier):
         """LightGBM Regressor Applier.
@@ -529,7 +490,7 @@ if LIGHTGBM_AVAILABLE:
         name="LightGBM Regressor",
         category="Modeling",
         description="LightGBM: leaf-wise gradient boosting, fast and memory-efficient with categorical support.",
-        params={"n_estimators": 100, "num_leaves": 31, "learning_rate": 0.1},
+        params=_model_defaults.LIGHTGBM.copy(),
         tags=["regression"],
         learns_from_data=True,
     )
@@ -549,22 +510,7 @@ if LIGHTGBM_AVAILABLE:
             """
             super().__init__(
                 model_class=_SamplingLGBMRegressor,
-                default_params={
-                    "n_estimators": 100,
-                    "num_leaves": 31,
-                    "learning_rate": 0.1,
-                    "max_depth": -1,
-                    "min_child_samples": 20,
-                    "subsample": 1.0,
-                    "subsample_freq": None,
-                    "colsample_bytree": 1.0,
-                    "reg_alpha": 0.0,
-                    "reg_lambda": 0.0,
-                    "boosting_type": "gbdt",
-                    "n_jobs": -1,
-                    "verbose": -1,
-                    "verbosity": -1,
-                },
+                default_params=_model_defaults.LIGHTGBM_FIT.copy(),
                 problem_type="regression",
             )
 
@@ -615,7 +561,7 @@ if XGBOOST_AVAILABLE:
         name="XGBoost Regressor",
         category="Modeling",
         description="Extreme Gradient Boosting regressor.",
-        params={"n_estimators": 100, "max_depth": 6, "learning_rate": 0.3},
+        params=_model_defaults.XGBOOST.copy(),
         tags=["regression"],
         learns_from_data=True,
     )
@@ -633,14 +579,7 @@ if XGBOOST_AVAILABLE:
             """
             super().__init__(
                 model_class=XGBRegressor,
-                default_params={
-                    "n_estimators": 100,
-                    "max_depth": 6,
-                    "learning_rate": 0.3,
-                    "subsample": 0.8,
-                    "colsample_bytree": 0.8,
-                    "n_jobs": -1,
-                },
+                default_params=_model_defaults.XGBOOST_FIT.copy(),
                 problem_type="regression",
             )
 

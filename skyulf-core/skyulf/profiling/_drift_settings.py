@@ -7,6 +7,7 @@ DEFAULT_CATEGORY_SUMMARIES = 10_000
 DEFAULT_UNIQUENESS = 0.5
 MAX_MONITOR_ROWS = 1_000_000
 MAX_MONITOR_BYTES = 1024**3
+MAX_MONITOR_BATCHES = 1_000
 
 _THRESHOLDS = {"psi": 0.2, "ks_statistic": 0.1, "wasserstein": 0.1, "kl_divergence": 0.1}
 _INTEGER_LIMITS = {
@@ -14,6 +15,7 @@ _INTEGER_LIMITS = {
     "max_category_summaries": 1_000_000,
     "monitor_max_rows": MAX_MONITOR_ROWS,
     "monitor_max_bytes": MAX_MONITOR_BYTES,
+    "monitor_max_batches": MAX_MONITOR_BATCHES,
 }
 _EXTRA_FLOATS = {"id_like_uniqueness", "psi_moderate", "psi_critical"}
 
@@ -25,7 +27,7 @@ def _validate_value(name: str, value: float, allow_zero_thresholds: bool) -> Non
         if type(value) is not int or not 1 <= value <= maximum:
             guidance = (
                 " For larger observations use Spark monitoring."
-                if name.startswith("monitor_")
+                if name in {"monitor_max_rows", "monitor_max_bytes"}
                 else ""
             )
             raise ValueError(f"{name} must be a positive integer at most {maximum}.{guidance}")

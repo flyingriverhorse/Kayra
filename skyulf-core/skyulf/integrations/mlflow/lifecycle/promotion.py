@@ -522,6 +522,11 @@ def _alias_role_pairs(
     return {role: [before[role], after[role]] for role in roles}
 
 
+def _alias_marker(receipt: AliasChangeReceipt) -> str:
+    """Encode the same registry pointer for recovery intent and final publication."""
+    return json.dumps({"event_id": receipt.event_id, "version": receipt.new_version})
+
+
 def _alias_marker_pairs(
     model_tags: dict[str, str],
     receipt: AliasChangeReceipt,
@@ -536,7 +541,7 @@ def _alias_marker_pairs(
             _HISTORY_TAG,
         )
     }
-    marker = json.dumps({"event_id": receipt.event_id, "version": receipt.new_version})
+    marker = _alias_marker(receipt)
     target = _ACTIVE_TAG if receipt.alias == _ALIAS else _CHALLENGER_TAG
     markers[target][1] = marker
     if receipt.kind in {"initial", "promotion"}:
@@ -829,6 +834,15 @@ def _raise_alias_write_error(
     ) from error
 
 
+def _clear_pending_event(client: Any, receipt: AliasChangeReceipt) -> None:
+    """Recheck ownership immediately before releasing a committed or aborted event."""
+    pending = (client.get_registered_model(receipt.model_name).tags or {}).get(_PENDING_TAG)
+    if pending != receipt.event_id:
+        raise AliasOutcomeUnknownError("Pending alias event ownership changed.")
+    client.delete_registered_model_tag(receipt.model_name, _PENDING_TAG)
+    assert_no_pending(client, receipt.model_name)
+
+
 def _abort_refused_change(
     client: Any, receipt: AliasChangeReceipt, updates: list[tuple[str, str | None, str | None]]
 ) -> None:
@@ -846,11 +860,7 @@ def _abort_refused_change(
             receipt, "aborted"
         ):
             raise AliasOutcomeUnknownError("Aborted alias receipt was not verified.")
-        pending = (client.get_registered_model(receipt.model_name).tags or {}).get(_PENDING_TAG)
-        if pending != receipt.event_id:
-            raise AliasOutcomeUnknownError("Pending alias event ownership changed.")
-        client.delete_registered_model_tag(receipt.model_name, _PENDING_TAG)
-        assert_no_pending(client, receipt.model_name)
+        _clear_pending_event(client, receipt)
     except Exception as exc:  # noqa: BLE001 - failed cleanup cannot authorize a retry
         raise AliasOutcomeUnknownError(
             f"Refused alias cleanup outcome unknown; inspect event {receipt.event_id}."
@@ -888,30 +898,19 @@ def _finish_alias_change(
         ):
             _write_event(client, receipt, "committed")
         verify_original_receipt(client, receipt)
+        marker = _alias_marker(receipt)
         if history is not None:
             _write_challenger_history(client, receipt, history, "committed")
-            client.set_registered_model_tag(
-                receipt.model_name,
-                _HISTORY_TAG,
-                json.dumps({"event_id": receipt.event_id, "version": receipt.new_version}),
-            )
+            client.set_registered_model_tag(receipt.model_name, _HISTORY_TAG, marker)
         _read_challenger_history(client, receipt.model_name)
         tag = _ACTIVE_TAG if receipt.alias == _ALIAS else _CHALLENGER_TAG
-        client.set_registered_model_tag(
-            receipt.model_name,
-            tag,
-            json.dumps({"event_id": receipt.event_id, "version": receipt.new_version}),
-        )
+        client.set_registered_model_tag(receipt.model_name, tag, marker)
         if (
             active_marker(client, receipt.model_name, receipt.new_version, receipt.alias)
             != receipt.event_id
         ):
             raise AliasOutcomeUnknownError("Active receipt verification failed.")
-        pending = (client.get_registered_model(receipt.model_name).tags or {}).get(_PENDING_TAG)
-        if pending != receipt.event_id:
-            raise AliasOutcomeUnknownError("Pending alias event ownership changed.")
-        client.delete_registered_model_tag(receipt.model_name, _PENDING_TAG)
-        assert_no_pending(client, receipt.model_name)
+        _clear_pending_event(client, receipt)
     except Exception as exc:  # noqa: BLE001 - never imply rollback after a possible alias write
         raise AliasOutcomeUnknownError(
             f"Alias may have changed; inspect event {receipt.event_id} before retry."
@@ -944,9 +943,8 @@ def _validated_report(
         target_column=target_column,
         limits=(max_rows, max_bytes),
         stores=(tracking_uri, registry_uri),
+        mismatch="Pinned comparison no longer matches the supplied report.",
     )
-    if fresh != report:
-        raise ValueError("Pinned comparison no longer matches the supplied report.")
     return comparison_digest(fresh)
 
 
@@ -958,12 +956,9 @@ def _fresh_comparison(
     target_column: str,
     limits: tuple[int, int],
     stores: tuple[str | None, str | None],
+    mismatch: str,
 ) -> ModelComparisonReport:
-    """Rerun the report's comparison on the pinned versions with the report's own policy.
-
-    Callers keep their own eligibility checks and mismatch messages; this only rebuilds
-    the comparison so both promotion paths copy the same report fields.
-    """
+    """Replay the pinned policy and require an exact match before changing any alias."""
     tracking_uri, registry_uri = stores
     candidate = resolve_model(
         report.model_name,
@@ -999,7 +994,20 @@ def _fresh_comparison(
         registry_uri=registry_uri,
     )
     # The comparison never sets holdout_reference; carry the report's own.
-    return replace(fresh, holdout_reference=report.holdout_reference)
+    if report.holdout_reference is not None:
+        fresh = replace(fresh, holdout_reference=report.holdout_reference)
+    if fresh != report:
+        if (
+            fresh.code_version != report.code_version
+            and replace(fresh, code_version=report.code_version) == report
+        ):
+            mismatch += (
+                " Only the skyulf-core code_version changed."
+                " Retry in the original pinned environment if supported,"
+                " or train and review a new candidate."
+            )
+        raise ValueError(mismatch)
+    return fresh
 
 
 def initialize_champion(
@@ -1027,9 +1035,8 @@ def initialize_champion(
         target_column=target_column,
         limits=(max_rows, max_bytes),
         stores=(tracking_uri, registry_uri),
+        mismatch="Pinned first-champion comparison changed before initialization.",
     )
-    if fresh != report:
-        raise ValueError("Pinned first-champion comparison changed before initialization.")
     if not quality_gates_pass(fresh):
         raise ValueError("First champion failed the absolute quality threshold.")
     digest = comparison_digest(fresh)
@@ -1107,7 +1114,8 @@ def stage_challenger(
                 else None
             ),
         )
-        passed, reason = _staging_decision(report)
+        gates = quality_gate_results(report)
+        passed, reason = _staging_decision(report, gates)
         commit_change(
             client,
             receipt,
@@ -1121,7 +1129,7 @@ def stage_challenger(
                     f"quality_gate_{gate['metric']}": json.dumps(
                         {**gate, "event_id": receipt.event_id}, sort_keys=True
                     )
-                    for gate in quality_gate_results(report)
+                    for gate in gates
                 },
             },
         )
@@ -1446,7 +1454,9 @@ def _initial_alias_updates(
     return updates
 
 
-def _staging_decision(report: ModelComparisonReport) -> tuple[bool, str]:
+def _staging_decision(
+    report: ModelComparisonReport, gates: list[dict[str, Any]]
+) -> tuple[bool, str]:
     """Describe contender quality independently of committing the alias event."""
     passed = report.eligible
     reason = {
@@ -1457,7 +1467,7 @@ def _staging_decision(report: ModelComparisonReport) -> tuple[bool, str]:
     if report.reason == "insufficient_improvement" and (report.improvement or 0) > 0:
         reason = "Improvement below required minimum"
     if report.champion_version is None:
-        passed = report.quality_threshold is not None and quality_gates_pass(report)
+        passed = report.quality_threshold is not None and all(gate["passed"] for gate in gates)
         reason = (
             "First model passed quality threshold" if passed else "First model quality not approved"
         )

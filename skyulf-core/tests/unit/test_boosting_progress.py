@@ -191,23 +191,23 @@ class _FakeBoostingCalculator:
 
 
 class TestRefitForwardsIterationCallback:
-    """TuningCalculator._refit_best_model must apply the calculator's boosting
+    """refit_best_model must apply the calculator's boosting
     fit kwargs when an iteration_callback is supplied — and stay plain without.
     """
 
     def _refit(self, iteration_callback):
-        from skyulf.modeling._tuning.engine import TuningCalculator
+        from skyulf.modeling._tuning.refit import refit_best_model
         from skyulf.modeling._tuning.schemas import TuningConfig, TuningResult
         from skyulf.modeling.base import BaseModelCalculator
 
-        tuner = TuningCalculator(cast("BaseModelCalculator", _FakeBoostingCalculator()))
+        calculator = cast("BaseModelCalculator", _FakeBoostingCalculator())
         result = TuningResult(
             best_params={}, best_score=0.9, n_trials=1, trials=[], scoring_metric="accuracy"
         )
         X = np.zeros((4, 2))
         y = np.array([0, 1, 0, 1])
-        return tuner._refit_best_model(
-            result, TuningConfig(), X, y, None, iteration_callback=iteration_callback
+        return refit_best_model(
+            calculator, result, TuningConfig(), X, y, None, iteration_callback=iteration_callback
         )
 
     def test_refit_fires_iteration_callback(self):

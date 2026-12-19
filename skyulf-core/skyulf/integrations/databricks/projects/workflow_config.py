@@ -220,6 +220,13 @@ def _validate_inference_settings(config: dict[str, Any]) -> None:
         raise ValueError("spark_udf_prediction_batch_rows must be 1..100000.")
 
 
+def validate_input_limits(config: dict[str, Any]) -> None:
+    """Check the input budget before reading either a model or a model-set source."""
+    if type(config.get("max_rows")) is not int or config["max_rows"] <= 0:
+        raise ValueError("max_rows must be a positive integer.")
+    input_budget_bytes(config.get("max_input_mb"))
+
+
 def _validate_workflow_sources(config: dict[str, Any]) -> None:
     """Validate source names, input limits and column roles before any reader opens."""
     for key in workflow_table_fields(config):
@@ -230,9 +237,7 @@ def _validate_workflow_sources(config: dict[str, Any]) -> None:
         config[key].casefold() for key in ("training_table", "score_source_table")
     }:
         raise ValueError("prediction_table must not overwrite a training/scoring source.")
-    if type(config.get("max_rows")) is not int or config["max_rows"] <= 0:
-        raise ValueError("max_rows must be a positive integer.")
-    input_budget_bytes(config.get("max_input_mb"))
+    validate_input_limits(config)
     _columns(config)
     for field in ("event_time_parsing", "result_time_parsing"):
         training_date_spec(config.get(field) if config.get(field) is not None else {})
@@ -464,7 +469,11 @@ def preview_summary(config: dict[str, Any], *, action: str = "score") -> str:
     single model or competition; model-set branches score the set champion instead.
     """
     checked = validate_workflow_config(config, action=action)
-    training_status = _training_status(checked)
+    return _preview_summary(checked, _training_status(checked, action))
+
+
+def _preview_summary(checked: dict[str, Any], training_status: str) -> str:
+    """Render the decisions already validated for this action."""
     threshold = checked.get("quality_threshold")
     activation = (
         f"{checked['promotion_policy']}, threshold {threshold}"
@@ -500,12 +509,13 @@ def preview_summary(config: dict[str, Any], *, action: str = "score") -> str:
     return "\n".join(lines)
 
 
-def _training_status(checked: dict[str, Any]) -> str:
-    """Report whether training selection is complete without failing a scoring preview."""
-    try:
-        validate_workflow_config(checked, action="train")
-    except ValueError as exc:
-        return f"needs configuration: {exc}"
+def _training_status(checked: dict[str, Any], action: str) -> str:
+    """Only saved-model previews need a separate, nonfatal training readiness check."""
+    if action != "train":
+        try:
+            validate_workflow_config(checked, action="train")
+        except ValueError as exc:
+            return f"needs configuration: {exc}"
     return "configured (source data and permissions not checked)"
 
 
@@ -726,6 +736,13 @@ def _preview_explanations(pipeline: dict[str, Any]) -> list[str]:
     return lines
 
 
+def preview_sections(config: dict[str, Any], *, action: str = "score") -> tuple[str, str]:
+    """Build the CLI summary and details from one validated configuration."""
+    checked = validate_workflow_config(config, action=action)
+    status = _training_status(checked, action)
+    return _preview_summary(checked, status), _preview_details(checked, action, status)
+
+
 def preview_workflow_config(config: dict[str, Any], *, action: str = "score") -> str:
     """Describe resolved settings offline using the same preflight as job execution.
 
@@ -734,8 +751,13 @@ def preview_workflow_config(config: dict[str, Any], *, action: str = "score") ->
     This cannot check source values, installed worker dependencies or permissions.
     """
     checked = validate_workflow_config(config, action=action)
+    return _preview_details(checked, action, _training_status(checked, action))
+
+
+def _preview_details(checked: dict[str, Any], action: str, training_status: str) -> str:
+    """Describe the validated workflow without repeating its preflight."""
     cv = CVSpec.from_workflow(checked)
-    lines = _preview_training_source(checked, _training_status(checked))
+    lines = _preview_training_source(checked, training_status)
     lines.extend(
         _preview_steps(checked.get("pre_split_steps", []), "  No pre-split cleanup steps.")
     )

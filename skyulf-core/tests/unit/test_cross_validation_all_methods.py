@@ -19,16 +19,171 @@ import pandas as pd
 import pytest
 
 from skyulf.data.dataset import SplitDataset
-from skyulf.modeling._tuning import TuningCalculator, TuningConfig
+from skyulf.modeling._tuning import TuningCalculator, TuningConfig, cv_policy, splitters
 from skyulf.modeling.base import StatefulEstimator
 from skyulf.modeling.classification import (
     LogisticRegressionApplier,
     LogisticRegressionCalculator,
 )
+from skyulf.modeling.cross_validation import _build_splitter
 from skyulf.modeling.regression import (
     RidgeRegressionApplier,
     RidgeRegressionCalculator,
 )
+
+
+@pytest.mark.parametrize("train,valid", [(0, 0), (0, 3), (3, 0), (5, 2)])
+def test_predefined_split_preserves_positions_with_overlapping_indices(train, valid):
+    """Validation rows must stay last even when both frames start at index zero."""
+    X = np.arange(train + valid).reshape(-1, 1)
+    y = X.ravel() + 10
+    array_cv, _, _ = splitters.build_predefined_split_cv(
+        X[:train], y[:train], (X[train:], y[train:])
+    )
+    frame_cv, features, labels = splitters.build_predefined_split_cv_frames(
+        (pd.DataFrame(X[:train]), pd.Series(y[:train])),
+        (pd.DataFrame(X[train:]), pd.Series(y[train:])),
+    )
+    expected = [-1] * train + [0] * valid
+    assert array_cv.test_fold.tolist() == frame_cv.test_fold.tolist() == expected
+    pd.testing.assert_frame_equal(features, pd.DataFrame(X))
+    pd.testing.assert_series_equal(labels, pd.Series(y))
+
+
+@pytest.mark.parametrize("seed", [0, 83])
+def test_shuffle_split_matches_training_and_first_holdout(seed):
+    """ShuffleSplit always honors the seed even when K-fold shuffling is disabled."""
+    config = TuningConfig(
+        cv_type="shuffle_split", cv_folds=3, cv_shuffle=False, cv_random_state=seed
+    )
+    training = _build_splitter("shuffle_split", 3, "classification", False, seed)
+    tuning = splitters.select_cv_by_type(config, "classification")
+    holdout = splitters.build_holdout_cv(config)
+    X = np.arange(23)
+    expected = [rows.tolist() for _, rows in training.split(X)]
+    assert len(expected) == 3 and all(len(rows) == 5 for rows in expected)
+    assert [rows.tolist() for _, rows in tuning.split(X)] == expected
+    repeated = splitters.build_shuffle_split_cv(config)
+    assert [rows.tolist() for _, rows in repeated.split(X)] == expected
+    assert [rows.tolist() for _, rows in holdout.split(X)] == expected[:1]
+
+
+def test_standard_time_split_ignores_shuffle_but_policy_rejects_it():
+    """Ordinary time folds accept the default shuffle flag without reordering input."""
+    config = TuningConfig(cv_type="time_series_split", cv_folds=3, cv_shuffle=True)
+    training = _build_splitter(config.cv_type, config.cv_folds, "regression")
+    tuning = splitters.select_cv_by_type(config, "regression")
+    X = np.arange(12)
+    for splitter in (training, tuning):
+        assert [test.tolist() for _, test in splitter.split(X)] == [
+            [3, 4, 5],
+            [6, 7, 8],
+            [9, 10, 11],
+        ]
+    with pytest.raises(ValueError, match="Temporal CV requires cv_shuffle=false"):
+        cv_policy.policy_splitter(config, "regression", X, {"times": X})
+
+
+def test_stratified_regression_fallback_is_specific_to_ordinary_cv(caplog):
+    """Only training warns on fallback and explicit policies still reject this combination."""
+    config = TuningConfig(cv_type="stratified_k_fold", cv_folds=3, cv_shuffle=False)
+    training = _build_splitter(config.cv_type, config.cv_folds, "regression", shuffle=False)
+    tuning = splitters.select_cv_by_type(config, "regression")
+    assert sum("falling back to plain KFold" in msg for msg in caplog.messages) == 1
+    X = np.arange(12)
+    for splitter in (training, tuning):
+        assert [test.tolist() for _, test in splitter.split(X)] == X.reshape(3, 4).tolist()
+    with pytest.raises(ValueError, match="Stratified CV requires classification"):
+        cv_policy.policy_splitter(config, "regression", X, {})
+
+
+@pytest.mark.parametrize(
+    ("labels", "side"),
+    [(["rare"] + ["usual"] * 8, "training"), ([0, 0, 0, 1, 0, 0, 1, 0, 0], "validation")],
+)
+def test_plain_kfold_warns_once_on_actual_class_loss(labels, side, caplog):
+    """Diagnose missing classes without dropping folds or flooding candidate searches."""
+    config = TuningConfig(cv_type="k_fold", cv_folds=3, cv_shuffle=False)
+    tuning = splitters.select_cv_by_type(config, "classification")
+    X = np.arange(len(labels))
+    for _ in range(2):
+        held_out = [test.tolist() for _, test in tuning.split(X, pd.Series(labels))]
+        assert held_out == X.reshape(3, 3).tolist()
+    messages = [message for message in caplog.messages if "stratified_k_fold" in message]
+    assert len(messages) == 1
+    assert side in messages[0] and "fold 1" in messages[0]
+
+
+def test_plain_kfold_ignores_discarded_weight_check_for_diagnostics(caplog):
+    """Only fitted folds should warn when the preliminary weight check draws different rows."""
+    from skyulf.modeling._cv_weights import preflight_weights
+
+    labels = np.array([0] * 9 + [1] * 3)
+    X = np.arange(len(labels))
+    tuning = splitters.build_standard_splitter("k_fold", 3, "classification", True, None)
+    state = np.random.get_state()
+    try:
+        np.random.seed(3)
+        preflight_weights(np.ones(len(labels)), tuning, X, labels)
+        actual = [labels[test].sum() for _, test in tuning.split(X, labels)]
+    finally:
+        np.random.set_state(state)
+    assert actual == [1, 1, 1]
+    assert not any("stratified_k_fold" in message for message in caplog.messages)
+
+
+def test_plain_kfold_checks_healthy_deterministic_search_once(monkeypatch):
+    """Avoid recounting the same classes for every candidate on fixed folds."""
+    from unittest.mock import Mock
+
+    config = TuningConfig(cv_type="k_fold", cv_folds=3, cv_shuffle=False)
+    tuning = splitters.select_cv_by_type(config, "classification")
+    factorize = Mock(wraps=pd.factorize)
+    monkeypatch.setattr(pd, "factorize", factorize)
+    labels = pd.Series([0, 1, 2] * 3)
+    for _ in range(2):
+        assert len(list(tuning.split(np.arange(9), labels))) == 3
+    factorize.assert_called_once()
+
+
+def test_plain_kfold_leaves_unhashable_labels_to_the_estimator():
+    """A diagnostic must not fail the split for labels sklearn KFold does not inspect."""
+    config = TuningConfig(cv_type="k_fold", cv_folds=3, cv_shuffle=False)
+    tuning = splitters.select_cv_by_type(config, "classification")
+    labels = pd.Series([{"class": value} for value in range(6)])
+    assert [test.tolist() for _, test in tuning.split(np.arange(6), labels)] == [
+        [0, 1],
+        [2, 3],
+        [4, 5],
+    ]
+
+
+@pytest.mark.parametrize("problem", ["classification", "regression"])
+def test_plain_kfold_does_not_warn_for_valid_splits(problem, caplog):
+    """Ordinary regression and full class coverage should stay quiet."""
+    config = TuningConfig(cv_type="k_fold", cv_folds=3, cv_shuffle=False)
+    tuning = splitters.select_cv_by_type(config, problem)
+    labels = [0, 1, 2] * 3 if problem == "classification" else list(range(9))
+    assert len(list(tuning.split(np.arange(9), labels))) == 3
+    assert not any("stratified_k_fold" in message for message in caplog.messages)
+
+
+@pytest.mark.parametrize("method", ["k_fold", "stratified_k_fold"])
+@pytest.mark.parametrize("shuffle", [False, True])
+def test_kfold_membership_matches_across_training_and_tuning(method, shuffle):
+    """The same CV settings must score identical rows in training and both tuning paths."""
+    labels = np.tile([0, 0, 1], 12)
+    config = TuningConfig(cv_type=method, cv_folds=3, cv_shuffle=shuffle, cv_random_state=83)
+    training = _build_splitter(method, 3, "classification", shuffle, 83)
+    tuning = splitters.select_cv_by_type(config, "classification")
+    policy = cv_policy.policy_splitter(config, "classification", labels, {})
+
+    def test_rows(splitter):
+        """Compare held-out row positions including fold order."""
+        return [test.tolist() for _, test in splitter.split(np.arange(len(labels)), labels)]
+
+    assert test_rows(training) == test_rows(tuning) == test_rows(policy)
+
 
 # ---------------------------------------------------------------------------
 # Fixtures â€” larger datasets so multi-fold CV doesn't starve

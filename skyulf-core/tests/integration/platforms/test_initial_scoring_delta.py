@@ -39,7 +39,7 @@ from skyulf.pipeline import SkyulfPipeline
 def start_case(request, delta_spark, tmp_path):
     """Provision only UUID-owned source/output tables and real fitted artifacts."""
     spark = delta_spark
-    schema = os.environ.get("SKYULF_MODEL_SET_TEST_SCHEMA", "default")
+    schema = os.environ.get("SKYULF_MODEL_SET_TEST_SCHEMA", "spark_catalog.default")
     base = f"{schema}.fromnow_{uuid4().hex[:12]}"
     source, target = base + "_source", base + "_predictions"
     train = pd.DataFrame(

@@ -8,6 +8,7 @@ with unauthorized writers. Evidence comes from a trusted monitoring producer;
 this controller does not certify metrics or turn caller PASS into cloud proof.
 """
 
+import logging
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from copy import deepcopy
@@ -328,11 +329,13 @@ def _reconcile(
     plan: RolloutEndpointPlan,
     state: RolloutState,
     clock: Callable[[], datetime],
+    *,
+    just_submitted: bool = False,
 ) -> RolloutResult:
     """Settle only the exact requested next revision, without another policy step."""
     request = _pending(record, plan, state)
     if request.get("submission_state") == "NOT_SUBMITTED":
-        return _apply(client, store, record, plan, state, clock)
+        return _apply(client, store, record, plan, state, clock, request)
     endpoint = _request(client, state.endpoint_name)
     revision = endpoint.get("config", {}).get("config_version")
     target = revision == request["target_config_version"]
@@ -352,7 +355,21 @@ def _reconcile(
             percentage=request["target_percentage"],
         )
         return _result(record)
-    if not target or not ready:
+    if not ready:
+        return _result(record)
+    if not target:
+        # The first GET after a successful PUT can still show the previous revision.
+        if not just_submitted:
+            logging.getLogger(__name__).warning(
+                "Rollout receipt %s remains PREPARED (OUTCOME_UNKNOWN). "
+                "Endpoint %s still serves revision %s with no pending update. "
+                "Inspect the endpoint operation for revision %s and do not resend the PUT. "
+                "Rerun daily_rollout to reconcile once the update settles.",
+                record["receipt_id"],
+                state.endpoint_name,
+                revision,
+                request["target_config_version"],
+            )
         return _result(record)
     timestamp = _time(clock())
     if timestamp < _time(datetime.fromisoformat(record["recorded_at"])):
@@ -373,34 +390,64 @@ def _reconcile(
     )
 
 
+@contextmanager
+def _admitted_rollout(
+    client: Any,
+    store: MLflowRolloutStore,
+    admission: PublishAdmission,
+    expected_receipt: dict[str, Any] | None = None,
+) -> Iterator[tuple[dict[str, Any], RolloutEndpointPlan, RolloutState, DailyRolloutPolicy]]:
+    """Select the endpoint lock, then verify the current receipt while holding it."""
+    host = _host(client)
+    if expected_receipt is None:
+        _, initial_state, _ = _validated(store.load(), host)
+        endpoint = initial_state.endpoint_name
+    else:
+        # A caller's snapshot only selects the lock. The locked read authorizes the step.
+        endpoint = expected_receipt["state"]["endpoint_name"]
+    with _admission(admission, host, endpoint):
+        record = store.load()
+        plan, state, policy = _validated(record, host)
+        if state.endpoint_name != endpoint:
+            raise ValueError("Rollout endpoint changed after admission selection.")
+        if expected_receipt is not None and finite_json_digest(record) != finite_json_digest(
+            expected_receipt
+        ):
+            raise ValueError("Rollout receipt changed since the scheduled step began.")
+        yield record, plan, state, policy
+
+
+def _committed_ready(
+    client: Any, record: dict[str, Any], plan: RolloutEndpointPlan, state: RolloutState
+) -> bool:
+    """Check committed traffic against the live endpoint before reconciling or advancing."""
+    endpoint = _request(client, state.endpoint_name)
+    ready = _verify(
+        client,
+        endpoint,
+        record,
+        plan,
+        revision=record["config_version"],
+        percentage=state.challenger_percentage,
+    )
+    if endpoint.get("pending_config"):
+        raise ValueError("An unowned pending endpoint configuration blocks rollout.")
+    return ready
+
+
 def reconcile_rollout(
     client: Any,
     *,
     store: MLflowRolloutStore,
     admission: PublishAdmission,
     clock: Callable[[], datetime] = _now,
+    expected_receipt: dict[str, Any] | None = None,
 ) -> RolloutResult:
     """Resume definitely unsent writes and reconcile uncertain ones without resubmitting."""
-    host = _host(client)
-    _, initial_state, _ = _validated(store.load(), host)
-    with _admission(admission, host, initial_state.endpoint_name):
-        record = store.load()
-        plan, state, _ = _validated(record, host)
-        if state.endpoint_name != initial_state.endpoint_name:
-            raise ValueError("Rollout endpoint changed after admission selection.")
+    with _admitted_rollout(client, store, admission, expected_receipt) as (record, plan, state, _):
         if record["status"] == "PREPARED":
             return _reconcile(client, store, record, plan, state, clock)
-        endpoint = _request(client, state.endpoint_name)
-        ready = _verify(
-            client,
-            endpoint,
-            record,
-            plan,
-            revision=record["config_version"],
-            percentage=state.challenger_percentage,
-        )
-        if endpoint.get("pending_config"):
-            raise ValueError("An unowned pending endpoint configuration blocks rollout.")
+        ready = _committed_ready(client, record, plan, state)
         return _result(record, None if ready else "HOLD")
 
 
@@ -414,13 +461,7 @@ def hold_completed_rollout(
     existing guarded alias API. It may persist an alias receipt with store.write
     while this context retains ownership; no unverified caller state is accepted.
     """
-    host = _host(client)
-    _, initial_state, _ = _validated(store.load(), host)
-    with _admission(admission, host, initial_state.endpoint_name):
-        record = store.load()
-        plan, state, _ = _validated(record, host)
-        if state.endpoint_name != initial_state.endpoint_name:
-            raise ValueError("Rollout endpoint changed after admission selection.")
+    with _admitted_rollout(client, store, admission) as (record, plan, state, _):
         if record["status"] != "COMMITTED" or state.phase != "COMPLETE":
             raise ValueError("Guarded promotion requires a committed COMPLETE rollout.")
         endpoint = _request(client, state.endpoint_name)
@@ -469,9 +510,9 @@ def _apply(
     plan: RolloutEndpointPlan,
     state: RolloutState,
     clock: Callable[[], datetime],
+    request: dict[str, Any],
 ) -> RolloutResult:
-    """Recheck readiness immediately before a single request, then verify durability."""
-    request = _pending(record, plan, state)
+    """Submit the validated, unsent intent once and verify its durable outcome."""
     endpoint = _request(client, state.endpoint_name)
     if not _verify(
         client,
@@ -490,7 +531,7 @@ def _apply(
     )
     try:
         _request(client, state.endpoint_name, request["body"])
-        return _reconcile(client, store, record, plan, state, clock)
+        return _reconcile(client, store, record, plan, state, clock, just_submitted=True)
     except Exception as exc:  # noqa: BLE001 - all post-request failures are uncertain writes
         raise RolloutOutcomeUnknownError(
             "Prepared rollout outcome is unknown; reconcile its receipt."
@@ -504,29 +545,18 @@ def advance_rollout(
     admission: PublishAdmission,
     evidence: RolloutEvidence | None = None,
     clock: Callable[[], datetime] = _now,
+    expected_receipt: dict[str, Any] | None = None,
 ) -> RolloutResult:
     """Decide at most one step; COMPLETE is durable but never mutates model aliases."""
-    host = _host(client)
-    initial = store.load()
-    _, initial_state, _ = _validated(initial, host)
-    with _admission(admission, host, initial_state.endpoint_name):
-        record = store.load()
-        plan, state, policy = _validated(record, host)
-        if state.endpoint_name != initial_state.endpoint_name:
-            raise ValueError("Rollout endpoint changed after admission selection.")
+    with _admitted_rollout(client, store, admission, expected_receipt) as (
+        record,
+        plan,
+        state,
+        policy,
+    ):
         if record["status"] == "PREPARED":
             return _reconcile(client, store, record, plan, state, clock)
-        endpoint = _request(client, state.endpoint_name)
-        ready = _verify(
-            client,
-            endpoint,
-            record,
-            plan,
-            revision=record["config_version"],
-            percentage=state.challenger_percentage,
-        )
-        if endpoint.get("pending_config"):
-            raise ValueError("An unowned pending endpoint configuration blocks rollout.")
+        ready = _committed_ready(client, record, plan, state)
         if not ready:
             return _result(record, "HOLD")
         timestamp = _time(clock())
@@ -548,4 +578,4 @@ def advance_rollout(
             _prepare(record, plan, decision, evidence, timestamp),
             expected_receipt_id=record["receipt_id"],
         )
-        return _apply(client, store, prepared, plan, state, clock)
+        return _reconcile(client, store, prepared, plan, state, clock)

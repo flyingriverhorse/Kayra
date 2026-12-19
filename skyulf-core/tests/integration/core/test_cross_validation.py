@@ -254,6 +254,27 @@ def test_perform_cv_regression_has_r2():
     assert "r2" in result["aggregated_metrics"]
 
 
+@pytest.mark.parametrize("cv_type", ["k_fold", "nested_cv"])
+def test_cv_slices_features_and_targets_by_position(cv_type):
+    """Unrelated pandas row labels must not break feature and target alignment in any fold."""
+    X = pd.DataFrame({"value": range(60)}, index=range(200, 140, -1))
+    y = pd.Series([3 * i + 2 for i in range(60)], index=range(60, 120))
+
+    result = perform_cross_validation(
+        LinearRegressionCalculator(),
+        LinearRegressionApplier(),
+        X,
+        y,
+        config={},
+        n_folds=3,
+        cv_type=cv_type,
+    )
+
+    assert [fold["metrics"]["r2"] for fold in result["folds"]] == pytest.approx([1.0] * 3)
+    if cv_type == "nested_cv":
+        assert [fold["inner_cv_mean"] for fold in result["folds"]] == pytest.approx([1.0] * 3)
+
+
 def test_perform_cv_time_series_split():
     """time_series_split should run without error on sequential data."""
     X, y = _make_regression_xy(n=100)

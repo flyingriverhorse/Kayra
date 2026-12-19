@@ -1,6 +1,22 @@
-"""Resolve Skyulf's automatic LightGBM sampling policy at the native boundary."""
+"""Configure native LightGBM logging and row sampling for both model families."""
 
 from typing import Any
+
+import lightgbm as _lgb  # ty: ignore[unresolved-import]
+
+
+class SilentLgbmLogger:
+    """Discard native LightGBM messages that escape the estimator's verbosity setting."""
+
+    def info(self, msg: str) -> None:
+        """Ignore native informational output."""
+
+    def warning(self, msg: str) -> None:
+        """Ignore native warnings."""
+
+
+# LightGBM shares one process-wide logger across classifiers and regressors.
+_lgb.register_logger(SilentLgbmLogger())  # ty: ignore[unresolved-attribute]
 
 
 def resolve_sampling_frequency(params: dict[str, Any]) -> dict[str, Any]:

@@ -4,6 +4,7 @@ import json
 import math
 import re
 from copy import deepcopy
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
@@ -331,17 +332,16 @@ def read_inference_config(directory: str | Path) -> dict[str, Any] | None:
 def project_training_config(path: Path) -> dict[str, Any] | None:
     """Locate YAML beside an organized src/features or legacy preprocessing module."""
     hook = modeling_hook(path, "single_model.py")
-    root = hook.parent.parent.parent
-    declarations = read_training_config(root / "config")
-    if declarations is not None:
-        _training_python_owners(root)
-    return declarations
+    return _project_training(hook.parent.parent.parent / "config")
 
 
-def _training_python_owners(root: Path) -> None:
+def _project_training(directory: Path) -> dict[str, Any] | None:
     """Reject simultaneous Python model definitions at every recipe-loading entrypoint."""
+    declarations = read_training_config(directory)
+    if declarations is None:
+        return None
     _check_python_owners(
-        root,
+        directory.parent,
         (
             "single_model.py",
             "model_competition.py",
@@ -353,16 +353,16 @@ def _training_python_owners(root: Path) -> None:
         ),
         "training.yml",
     )
+    return declarations
 
 
-def _merge_owner(config: dict[str, Any], settings: dict[str, Any], filename: str) -> None:
+def _check_owner(owned: set[str], settings: dict[str, Any], filename: str) -> None:
     """Admit disjoint ownership only, even when duplicate values would be identical."""
-    conflicts = set(config) & set(settings)
+    conflicts = owned.intersection(settings)
     if conflicts:
         raise ValueError(
             f"Settings defined in both workflow.json and {filename}: {sorted(conflicts)}."
         )
-    config.update(deepcopy(settings))
 
 
 def _check_python_owners(root: Path, filenames: tuple[str, ...], owner: str) -> None:
@@ -377,14 +377,9 @@ def _check_model_owners(config: dict[str, Any], training: dict[str, Any]) -> Non
     pipeline = config.get("pipeline", {})
     if pipeline.get("modeling"):
         raise ValueError("Model settings defined in both workflow.json and training.yml.")
+    owned = set(config) | {"decision_threshold", "explainability"}.intersection(pipeline)
     for entry in [training["defaults"], *training["models"].values()]:
-        conflicts = (set(entry) & set(config)) | (
-            set(entry) & set(pipeline) & {"decision_threshold", "explainability"}
-        )
-        if conflicts:
-            raise ValueError(
-                f"Settings defined in both workflow.json and training.yml: {sorted(conflicts)}."
-            )
+        _check_owner(owned, entry, "training.yml")
 
 
 def project_config_path(project: str | Path) -> Path:
@@ -406,52 +401,75 @@ def _base_config(path: Path) -> dict[str, Any]:
     return config
 
 
-def _yaml_workflow(config: dict[str, Any], training: dict[str, Any]) -> dict[str, Any]:
-    """Resolve shared YAML fields and supply a representative view for branch lifecycle tasks."""
-    from .yaml_models import model_entries, model_pipeline  # noqa: PLC0415
-
+def _yaml_workflow(
+    config: dict[str, Any], training: dict[str, Any], *, shared: bool
+) -> dict[str, Any]:
+    """Keep multi-target models separate from their shared defaults."""
     _check_model_owners(config, training)
-    settings = training["defaults"]
-    if (
-        settings.get("training_layout", config.get("training_layout", "single_model"))
-        == "single_model"
-    ):
-        settings = next(iter(model_entries(training).values()))
-    _merge_owner(
-        config,
-        {key: value for key, value in settings.items() if key not in MODEL_FIELDS},
-        "training.yml",
+    defaults = training["defaults"]
+    layout = defaults.get("training_layout", config.get("training_layout", "single_model"))
+    settings = defaults
+    if layout == "single_model":
+        settings = {**defaults, **next(iter(training["models"].values()))}
+    config.update(
+        {key: deepcopy(value) for key, value in settings.items() if key not in MODEL_FIELDS}
     )
-    pipeline = {"preprocessing": [], "modeling": {}, **training["pipeline"]}
+    pipeline = {"preprocessing": [], "modeling": {}, **deepcopy(training["pipeline"])}
     if "pipeline" in config and training["pipeline"]:
         raise ValueError("Pipeline settings defined in both workflow.json and training.yml.")
     config.setdefault("pipeline", pipeline)
-    if config.get("training_layout") == "multi_target":
-        entry = next(iter(model_entries(training).values()))
-        for key, value in entry.items():
-            if key not in MODEL_FIELDS:
-                config.setdefault(key, deepcopy(value))
-        config["pipeline"] = {**config["pipeline"], **model_pipeline(entry)}
+    if not shared and config.get("training_layout") == "multi_target":
+        _representative_model(config, training)
     return config
 
 
-def read_workflow_config(path: str | Path) -> dict[str, Any]:
+def _representative_model(config: dict[str, Any], training: dict[str, Any]) -> None:
+    """Preserve the complete workflow expected by preview and saved-model validators."""
+    from .yaml_models import model_pipeline  # noqa: PLC0415
+
+    first = next(iter(training["models"].values()))
+    for key, value in first.items():
+        if key not in MODEL_FIELDS:
+            config.setdefault(key, deepcopy(value))
+    pipeline = model_pipeline({**training["defaults"], **first})
+    config["pipeline"] = {**config["pipeline"], **pipeline}
+
+
+class WorkflowFiles:
+    """Keep declarations local to one invocation, in the caller's validation order."""
+
+    def __init__(self, path: str | Path, *, shared: bool = False):
+        """Locate the workflow without reading disabled or invalid branches early."""
+        self.path = Path(path)
+        self.shared = shared
+
+    @cached_property
+    def training(self) -> dict[str, Any] | None:
+        """Validate training ownership before exposing declarations to branches."""
+        return _project_training(self.path.parent)
+
+    @cached_property
+    def inference(self) -> dict[str, Any] | None:
+        """Share scoring settings with the model-set declaration."""
+        return read_inference_config(self.path.parent)
+
+
+def read_workflow_config(path: str | Path | WorkflowFiles) -> dict[str, Any]:
     """Combine disjoint JSON/YAML owners at the shared job, preview and smoke boundary."""
-    path = Path(path)
-    config = _base_config(path)
-    training = read_training_config(path.parent)
+    files = path if isinstance(path, WorkflowFiles) else WorkflowFiles(path)
+    config = _base_config(files.path)
+    training = files.training
     if training is not None:
-        _training_python_owners(path.parent.parent)
-        config = _yaml_workflow(config, training)
-    inference = read_inference_config(path.parent)
+        config = _yaml_workflow(config, training, shared=files.shared)
+    inference = files.inference
     if inference is not None:
-        _merge_owner(
-            config,
-            {key: value for key, value in inference.items() if key not in {"version", "model_set"}},
-            "inference.yml",
-        )
+        settings = {
+            key: value for key, value in inference.items() if key not in {"version", "model_set"}
+        }
+        _check_owner(set(config), settings, "inference.yml")
+        config.update(deepcopy(settings))
         if "model_set" in inference:
-            _check_python_owners(path.parent.parent, ("model_set.py",), "inference.yml")
+            _check_python_owners(files.path.parent.parent, ("model_set.py",), "inference.yml")
     if inference is not None or config.get("prediction_delivery") == "endpoint":
         config.setdefault("score_handoff", "disabled")
         config.setdefault("model_change_mode", "incremental_append")

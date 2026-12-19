@@ -5,9 +5,11 @@ import json
 import math
 import re
 from collections.abc import Collection
-from datetime import UTC, datetime
+from datetime import datetime
 from itertools import pairwise
 from typing import Any
+
+from ....data.training.training_dates import instant_from_microseconds
 
 REQUEST_KEY = "databricks_request_id"
 ROW_KEY = "request_row_index"
@@ -32,6 +34,10 @@ _SCALAR_TYPE = re.compile(
 )
 
 
+class IncompleteServingEvidence(ValueError):
+    """Observation data is incomplete or changed while it was being measured."""
+
+
 def _spark_functions() -> Any:
     """Load optional Spark only when the serving parser is called."""
     return importlib.import_module("pyspark.sql.functions")
@@ -49,7 +55,9 @@ def _exists(frame: Any) -> bool:
     return bool(frame.limit(1).count())
 
 
-def _check_invalid(frame: Any, checks: list[tuple[Any, str]]) -> None:
+def _check_invalid(
+    frame: Any, checks: list[tuple[Any, str]], *, error: type[ValueError] = ValueError
+) -> None:
     """Collect bounded violation flags once and raise the first configured error."""
     if not checks:
         return
@@ -57,7 +65,7 @@ def _check_invalid(frame: Any, checks: list[tuple[Any, str]]) -> None:
     flags = frame.agg(*(fn.max(condition.cast("int")) for condition, _ in checks)).first()
     for flag, (_, message) in zip(flags, checks, strict=True):
         if flag:
-            raise ValueError(message)
+            raise error(message)
 
 
 def _identity(payloads: Any, entities: Any, endpoint: str, model: str, version: str) -> Any:
@@ -85,6 +93,7 @@ def _identity(payloads: Any, entities: Any, endpoint: str, model: str, version: 
             (fn.col("variants").isNull(), "served entity mapping is missing"),
             (fn.col("variants") > 1, "conflicting served entity mapping"),
         ],
+        error=IncompleteServingEvidence,
     )
     selected = (
         relevant.filter(
@@ -107,7 +116,7 @@ def _deduplicate(payloads: Any) -> Any:
         fn.countDistinct("_payload_fingerprint").alias("variants")
     )
     if _exists(variants.filter(fn.col("variants") > 1)):
-        raise ValueError("conflicting copies of Databricks request ID")
+        raise IncompleteServingEvidence("conflicting copies of Databricks request ID")
     return copies.drop("_payload_fingerprint").dropDuplicates([REQUEST_KEY])
 
 
@@ -128,6 +137,7 @@ def _check_capture(payloads: Any) -> None:
             (fn.col("request_time").isNull(), "serving request time is missing"),
             (fn.col("status_code").isNull(), "serving request metadata is incomplete"),
         ],
+        error=IncompleteServingEvidence,
     )
 
 
@@ -310,13 +320,10 @@ def _summary(
         ),
         fn.avg("execution_duration_ms").alias("latency_mean_ms"),
         fn.max("execution_duration_ms").alias("latency_max_ms"),
-        fn.max("request_time").alias("observed_at"),
+        # Collect the instant before PySpark converts timestamps to driver-local time.
+        fn.unix_micros(fn.max("request_time")).alias("observed_us"),
     ).first()
-    observed = total.observed_at
-    if observed is not None:
-        observed = (
-            observed.replace(tzinfo=UTC) if observed.tzinfo is None else observed.astimezone(UTC)
-        )
+    observed = instant_from_microseconds(total.observed_us)
     success_count = int(total.successes or 0)
     request_count = int(total.requests)
     return {

@@ -131,6 +131,20 @@ def test_direct_loader_downloads_only_declared_payload(package):
     assert calls == ["MLmodel", "nested/payload"]
 
 
+@pytest.mark.parametrize("package", ["local_pipeline", "model_set"], indirect=True)
+def test_downloaded_feature_identity_must_match_preflight(package, monkeypatch):
+    """A valid envelope for a different version cannot replace the pinned transfer."""
+    kind, source, model, _, load = package
+    raw = mlflow.models.Model(
+        metadata={**model.metadata, f"{kind}_digest": "0" * 64}, flavors=model.flavors
+    )
+    # Simulate the verified raw view. The original, loadable payload is still on disk.
+    monkeypatch.setattr(registry, "unwrap_feature_package", lambda path, outer: (path, raw, "{}"))
+    with pytest.raises(ValueError, match="digest"):
+        load()
+    assert not list(source.parent.glob("skyulf-registry-payload-*"))
+
+
 def test_direct_loader_uses_real_mlflow_models_download_layout(package, monkeypatch):
     """MLflow models transport retains the full artifact prefix inside the destination."""
     from mlflow.store.artifact.local_artifact_repo import LocalArtifactRepository

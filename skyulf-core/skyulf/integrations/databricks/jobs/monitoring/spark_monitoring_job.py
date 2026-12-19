@@ -6,12 +6,16 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ...observability.monitoring.monitoring import run_monitoring
-from ...observability.monitoring.monitoring_config import MonitorConfig, json_digest
+from ...observability.monitoring.monitoring_config import (
+    MonitorConfig,
+    json_digest,
+    observation_references,
+)
 from ...observability.monitoring.monitoring_registration import monitoring_destination
 from ...observability.monitoring.monitoring_sources import observation_window
 from ...observability.monitoring.monitoring_store import (
     ensure_monitoring_store,
-    load_enrolled_models,
+    load_project_monitors,
 )
 from ...observability.monitoring.serving.serving_registration import (
     enroll_serving_configs,
@@ -50,17 +54,17 @@ def dispatch_monitoring_job(request: dict, values: dict, *, workspace: Any = Non
 
 def project_configs(spark: Any, namespace: str, values: dict) -> list[MonitorConfig]:
     """Select the project's current active Spark enrollments without resolving new aliases."""
-    configs = [MonitorConfig.from_dict(item) for item in load_enrolled_models(spark, namespace)]
-    return [
-        config
-        for config in configs
-        if (
-            config.environment == values["monitoring_environment"]
-            and config.project == values["monitoring_project"]
-            and config.enabled
-            and config.execution_engine == "spark"
-        )
-    ]
+    configs = load_project_monitors(
+        spark, namespace, values["monitoring_environment"], values["monitoring_project"]
+    )
+    return _spark_configs([config for config in configs if config.enabled])
+
+
+def _spark_configs(configs: list[MonitorConfig]) -> list[MonitorConfig]:
+    """Reject active legacy entries before making any Spark reference changes."""
+    for config in configs:
+        config.require_spark()
+    return configs
 
 
 def prepare_project_references(
@@ -88,6 +92,7 @@ def _requested_configs(
     ]
     if not configs or len({config.monitor_id for config in configs}) != len(configs):
         raise ValueError("Monitoring request requires distinct model identities.")
+    _spark_configs(configs)
     live = {config.monitor_id: config for config in current}
     return [
         config
@@ -100,20 +105,7 @@ def _publish_references(
     dbutils: Any, namespace: str, configs: list, start: datetime, end: datetime
 ) -> None:
     """Keep the existing report and guarded retraining tasks bound to exact observations."""
-    references = [
-        {
-            "status": "ready",
-            "namespace": namespace,
-            "monitor_id": config.monitor_id,
-            "config_digest": json_digest(config.payload()),
-            "window_start": start.isoformat(),
-            "window_end": end.isoformat(),
-        }
-        for config in configs
-    ]
-    value = (
-        references[0] if len(references) == 1 else {"status": "ready", "observations": references}
-    )
+    value = observation_references(namespace, configs, start, end)
     dbutils.jobs.taskValues.set(key="monitoring_reference", value=value)
 
 

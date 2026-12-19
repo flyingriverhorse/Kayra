@@ -143,7 +143,7 @@ def _check_schemas(artifact: FittedPipelineArtifact) -> None:
         raise _reject("pipeline", str(exc)) from exc
 
 
-def _check_model(artifact: FittedPipelineArtifact) -> Any:
+def _check_model(artifact: FittedPipelineArtifact) -> tuple[Any, dict | None]:
     """Admit reviewed or sealed-probed estimators through exact prediction wrappers."""
     estimator = artifact.pipeline.model_estimator
     if type(estimator) is not StatefulEstimator:
@@ -155,24 +155,26 @@ def _check_model(artifact: FittedPipelineArtifact) -> Any:
         or batch_trees.tree_applier(model)
         or batch_nodes.xgboost_applier(model)
     )
-    probed = applier is None
-    if probed:
-        _require_model_probe(artifact)
+    if applier is None:
+        detail = _require_model_probe(artifact)
     elif type(actual_applier) is not applier:
         raise _reject(
             "model",
             "Only reviewed exact linear, logistic, sklearn tree and XGBRegressor models are admitted.",
         )
-    if not probed:
+    else:
+        detail = None
         _check_instance_methods(model)
     if vars(actual_applier):
         raise _reject("model", "Overridden model applier is unsupported.")
     if tuning_result is not None:
-        _check_tuning_result(tuning_result, model, tuning_metadata_columns(artifact), probed=probed)
+        _check_tuning_result(
+            tuning_result, model, tuning_metadata_columns(artifact), probed=detail is not None
+        )
     actual = f"{type(model).__module__}.{type(model).__qualname__}"
     if actual != artifact.manifest.model_class:
         raise _reject("model", "Manifest model class disagrees with fitted model.")
-    return estimator.model
+    return estimator.model, detail
 
 
 def _require_model_probe(artifact: FittedPipelineArtifact) -> dict:
@@ -392,12 +394,13 @@ def _pipeline_evidence(artifact: FittedPipelineArtifact) -> PartitionSafetyEvide
     """Build evidence after admission while keeping malformed metadata fail-closed."""
     _check_pipeline(artifact)
     steps = (*_steps(artifact), *_rules(artifact))
-    model = _check_model(artifact)
+    model, detail = _check_model(artifact)
     probe = artifact.pipeline.config.get("partition_probe", {})
     if not isinstance(probe, dict):
         raise _reject("model", "Malformed model partition probe evidence.")
     if "model" in probe:
-        detail = _require_model_probe(artifact)
+        if detail is None:
+            detail = _require_model_probe(artifact)
         steps = (
             *steps,
             PartitionStepEvidence(

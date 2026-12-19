@@ -12,6 +12,37 @@ from test_model_set_project import _enable
 from test_training_branches import tracked  # noqa: F401 - shared tracking fixture
 
 
+def test_initialize_reads_one_fresh_workflow_per_run(tmp_path, workflow_config, monkeypatch):
+    """Parent handoff and independent branches must share only this invocation's workflow."""
+    from skyulf.integrations.databricks.jobs.training import training_node_notebook as module
+    from skyulf.integrations.databricks.projects import yaml_config
+
+    values, _ = _project(tmp_path, workflow_config)
+    _enable(tmp_path)
+    values["experiment_name"] = "test"
+    dbutils = Mock()
+    dbutils.widgets.getAll.return_value = values
+    read = Mock(wraps=yaml_config.read_workflow_config)
+    monkeypatch.setattr(yaml_config, "read_workflow_config", read)
+    monkeypatch.setattr(module, "lifecycle_widget_context", lambda values: {})
+    monkeypatch.setattr(module, "LifecycleContext", Mock())
+    monkeypatch.setattr(module, "operator_options", Mock())
+    monkeypatch.setattr(module, "capture_set_rules", lambda values, settings: (settings, ""))
+    initialize = Mock(return_value=SimpleNamespace(output={"training_requested": True}))
+    monkeypatch.setattr(module, "initialize_branch_training", initialize)
+    monkeypatch.setattr(module, "_emit", Mock())
+
+    path = Path(values["config_path"])
+    for handoff in ("disabled", "after_alias_change"):
+        path.write_text(json.dumps({**json.loads(path.read_text()), "score_handoff": handoff}))
+        values["deployed_score_handoff"] = handoff
+        module.run_initialize_models_notebook(None, dbutils)
+        request = initialize.call_args.kwargs
+        assert request["score_handoff"] == handoff
+        assert all(c["score_handoff"] == "disabled" for c in request["configs"].values())
+    assert read.call_count == 2
+
+
 def test_set_handoff_does_not_enable_component_handoff(tmp_path, workflow_config):
     """A parent handoff must retain manual activation and disabled scoring per component."""
     from skyulf.integrations.databricks.jobs.training.branch_notebook import (

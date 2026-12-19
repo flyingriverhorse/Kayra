@@ -19,13 +19,6 @@ from scipy.optimize import minimize
 logger = logging.getLogger(__name__)
 
 
-def _resolve_classes(y_true: Any, classes: Any) -> np.ndarray:
-    """Return an explicit class array, defaulting to sorted unique y_true labels."""
-    if classes is not None:
-        return np.asarray(classes)
-    return np.unique(np.asarray(y_true))
-
-
 def _class_threshold_array(thresholds: dict[Any, float], classes: np.ndarray) -> np.ndarray:
     """Validate threshold coverage and order values by probability column."""
     missing = [c for c in classes if c not in thresholds]
@@ -154,9 +147,9 @@ def _grid_search_binary(
     metric: Callable[[Any, Any], float],
     classes: np.ndarray,
     grid_points: int,
+    present: np.ndarray,
 ) -> dict[Any, float]:
     """Grid search over (0, 1) exclusive for the best binary threshold."""
-    present = np.unique(y_true)
     if len(present) < 2:
         # With one class in the validation split every candidate scores
         # identically, so a strict `>` tie-break would keep the first grid
@@ -187,17 +180,16 @@ def _grid_search_binary(
         if score < worst_score:
             worst_score = score
 
-    # Every candidate scoring alike is the same "nothing to tune against"
-    # verdict as the single-class case above — saturated probabilities, a metric
-    # that ignores its predictions — but the cutoff it yields is indistinguishable
-    # from a genuine optimum at 0.5, so say so. An all-NaN sweep never reaches
-    # here: both sentinels keep their infinities.
+    # A flat score gives no evidence for the selected cutoff. Even grids
+    # omit 0.5, so report the actual tie-break result. An all-NaN sweep
+    # leaves the two sentinels at opposite infinities.
     if best_score == worst_score:
         logger.warning(
             "Binary threshold tuning is degenerate: every candidate cutoff scores "
             "%.4f on the validation split, so there is nothing to tune against. "
-            "Keeping the default 0.5 threshold.",
+            "Selected threshold %s.",
             best_score,
+            best_threshold,
         )
     return {classes[0]: 1.0 - best_threshold, classes[1]: best_threshold}
 
@@ -293,7 +285,8 @@ def optimize_thresholds(
     """
     y_true = np.asarray(y_true)
     y_proba = np.asarray(y_proba, dtype=float)
-    classes = _resolve_classes(y_true, classes)
+    inferred = classes is None
+    classes = np.unique(y_true) if inferred else np.asarray(classes)
 
     if strategy is None:
         strategy = "grid" if len(classes) == 2 else "nelder-mead"
@@ -305,5 +298,6 @@ def optimize_thresholds(
             raise ValueError(
                 "The 'grid' strategy requires binary classification (exactly two classes)."
             )
-        return _grid_search_binary(y_true, y_proba, metric, classes, grid_points)
+        present = classes if inferred else np.unique(y_true)
+        return _grid_search_binary(y_true, y_proba, metric, classes, grid_points, present)
     return _nelder_mead_multiclass(y_true, y_proba, metric, classes)

@@ -27,9 +27,11 @@ def _compact_result(payload: dict[str, Any]) -> dict[str, Any]:
     result = dict(compact.get("result", compact))
     manifest = result.get("manifest")
     if isinstance(manifest, dict):
-        result["manifest"] = {
-            key: value for key, value in manifest.items() if key not in _LARGE_RECEIPT_FIELDS
-        }
+        # Continuations still reach the notebook JSON. Validate them separately so
+        # only the compact task value counts towards the 48 KiB limit.
+        result["manifest"] = dict(manifest)
+        for key in _LARGE_RECEIPT_FIELDS.intersection(manifest):
+            json.dumps(result["manifest"].pop(key), default=str, allow_nan=False)
     if "result" in compact:
         compact["result"] = result
     else:
@@ -37,6 +39,17 @@ def _compact_result(payload: dict[str, Any]) -> dict[str, Any]:
     if len(json.dumps(compact, default=str, allow_nan=False).encode()) > 48 * 1024:
         raise ValueError("Scoring report exceeds the 48 KiB task-value limit.")
     return compact
+
+
+def _publish_scoring_result(dbutils: Any, payload: dict[str, Any], *, report: bool) -> None:
+    """Check machine output before releasing monitoring or scoring task values."""
+    compact = _compact_result(payload) if report else None
+    if payload.get("monitoring") is not None:
+        if compact is None:
+            json.dumps(payload, default=str, allow_nan=False)
+        publish_monitoring_request(dbutils, payload)
+    if compact is not None:
+        dbutils.jobs.taskValues.set(key="scoring_result", value=compact)
 
 
 def _pending_result(request: dict[str, Any]) -> dict[str, Any]:
@@ -72,8 +85,8 @@ def run_scoring_step(
         dbutils.jobs.taskValues.set(key="cdf_recovery_request", value=error.request)
         dbutils.jobs.taskValues.set(key="recovery_required", value=True)
         return _pending_result(error.request)
+    _publish_scoring_result(dbutils, payload, report=enabled)
     if enabled:
-        dbutils.jobs.taskValues.set(key="scoring_result", value=_compact_result(payload))
         dbutils.jobs.taskValues.set(key="recovery_required", value=False)
     return payload
 
@@ -152,8 +165,7 @@ def run_cdf_recovery_notebook(
     registration = register_scoring_monitor(spark, config, values, payload)
     if registration is not None:
         payload["monitoring"] = registration
-        publish_monitoring_request(dbutils, payload)
-    dbutils.jobs.taskValues.set(key="scoring_result", value=_compact_result(payload))
+    _publish_scoring_result(dbutils, payload, report=True)
     return notebook_output(
         payload,
         dbutils,

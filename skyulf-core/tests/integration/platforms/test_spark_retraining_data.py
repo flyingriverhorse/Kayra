@@ -233,7 +233,6 @@ def test_assessment_does_not_require_serverless_unsupported_persistence(monkeypa
     )
     monkeypatch.setattr(module, "source_table_identity", Mock(return_value="identity"))
     monkeypatch.setattr(module, "resolve_training_spec", Mock(return_value=spec))
-    monkeypatch.setattr(module, "phase_training_spec", Mock(return_value=spec))
     for name in ("_read_source", "_eligible", "_training_partition", "_baseline"):
         monkeypatch.setattr(module, name, Mock(return_value=object()))
     monkeypatch.setattr(module, "_counts", Mock(return_value=counts))
@@ -350,7 +349,6 @@ def test_assessment_checks_unversioned_identity_by_catalog_id(monkeypatch):
     )
     monkeypatch.setattr(module, "source_table_identity", identity)
     monkeypatch.setattr(module, "resolve_training_spec", Mock(return_value=spec))
-    monkeypatch.setattr(module, "phase_training_spec", Mock(return_value=spec))
     for name in ("_read_source", "_eligible", "_training_partition", "_baseline", "_counts"):
         monkeypatch.setattr(module, name, Mock(return_value=object()))
     monkeypatch.setattr(module, "_assessment", Mock(return_value={"status": "ready"}))

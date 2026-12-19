@@ -600,7 +600,7 @@ def _encoder_categories(encoder: Any, columns: list[str]) -> None:
             raise ValueError("Encoder categories must be unique.")
         counts.append(len(values))
     widths, dropped = _encoder_grouping(encoder, counts)
-    if encoder._n_features_outs != widths:
+    if not _matches_positions(encoder._n_features_outs, widths):
         raise ValueError("Encoder output widths disagree with fitted categories.")
     _encoder_drop_indices(encoder, dropped)
 
@@ -653,6 +653,14 @@ def _encoder_mapping(indices: Any, mapping: Any, count: int, cap: int) -> int:
     return int(np.flatnonzero(expected == 0)[0])
 
 
+def _matches_positions(values: Any, expected: list[int]) -> bool:
+    """Compare fitted widths and offsets without admitting equal floats or booleans."""
+    if type(values) is not list:
+        return False
+    normalized = _normalize(values)
+    return all(type(value) is int for value in normalized) and normalized == expected
+
+
 def _encoder_drop_indices(encoder: Any, dropped: list[int]) -> None:
     """Bind both sklearn dropped-index fields to the supported drop policy."""
     for indices, expected in (
@@ -665,8 +673,7 @@ def _encoder_drop_indices(encoder: Any, dropped: list[int]) -> None:
         elif (
             type(indices) is not np.ndarray
             or indices.ndim != 1
-            or any(type(value) is not int for value in _normalize(indices.tolist()))
-            or indices.tolist() != expected
+            or not _matches_positions(indices.tolist(), expected)
         ):
             raise ValueError("Dropped indices must select the first fitted category.")
 

@@ -1,5 +1,6 @@
 """Revisit a bounded horizon of mature label windows before evaluating today's policy."""
 
+import logging
 from datetime import datetime
 from typing import Any
 
@@ -36,7 +37,13 @@ def _revisit_model(
         artifact, spec, _, evidence = load_spark_monitoring_reference(
             spark, config, tracking_uri="databricks", registry_uri="databricks-uc"
         )
-    except Exception:  # noqa: BLE001 - latest observation persists the reference failure
+    except Exception as error:  # noqa: BLE001 - keep the current observation independent
+        logging.getLogger(__name__).warning(
+            "Reference load failed for monitor %s (%s), skipped %d historical windows.",
+            config.monitor_id,
+            type(error).__name__,
+            windows - 1,
+        )
         return
     policy = config.performance_policy
     if policy is None:

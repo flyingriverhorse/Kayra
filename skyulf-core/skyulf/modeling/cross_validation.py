@@ -10,12 +10,6 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 import pandas as pd
 import polars as pl
-from sklearn.model_selection import (
-    KFold,
-    ShuffleSplit,
-    StratifiedKFold,
-    TimeSeriesSplit,
-)
 
 from ..data.coverage import transform_evaluation
 from ..engines import EngineName, SkyulfDataFrame, get_engine
@@ -261,28 +255,19 @@ def perform_cross_validation(
     }
 
 
+def _slice_by_index(data: Any, idx: Any) -> Any:
+    """Slice data (pandas-like via .iloc, or array-like via indexing) by idx."""
+    return data.iloc[idx] if hasattr(data, "iloc") else data[idx]
+
+
 def _slice_fold_data(X: Any, y: Any, train_idx: Any, val_idx: Any) -> tuple[Any, Any, Any, Any]:
     """Slice X/y into train/val subsets for a single fold, preserving their original type."""
-    # We slice the original X/y to preserve their type (Pandas/Polars) for the calculator
-    # Polars supports slicing with numpy arrays via __getitem__
-    # Pandas supports slicing via iloc
-    if hasattr(X, "iloc"):
-        X_train_fold = X.iloc[train_idx]
-        X_val_fold = X.iloc[val_idx]
-    else:
-        # Polars or other
-        X_train_fold = X[train_idx]
-        X_val_fold = X[val_idx]
-
-    if hasattr(y, "iloc"):
-        y_train_fold = y.iloc[train_idx]
-        y_val_fold = y.iloc[val_idx]
-    else:
-        # Polars Series or numpy array
-        y_train_fold = y[train_idx]
-        y_val_fold = y[val_idx]
-
-    return X_train_fold, X_val_fold, y_train_fold, y_val_fold
+    return (
+        _slice_by_index(X, train_idx),
+        _slice_by_index(X, val_idx),
+        _slice_by_index(y, train_idx),
+        _slice_by_index(y, val_idx),
+    )
 
 
 def _apply_fold_preprocessing(
@@ -349,10 +334,7 @@ def _run_cv_fold(
     )
 
     # Evaluate
-    if problem_type == "classification":
-        metrics = calculate_classification_metrics(model_artifact, X_val_fold, y_val_fold)
-    else:
-        metrics = calculate_regression_metrics(model_artifact, X_val_fold, y_val_fold)
+    metrics = _score_metrics_for_problem(model_artifact, X_val_fold, y_val_fold, problem_type)
 
     if log_callback:
         # Log a key metric for the fold
@@ -513,18 +495,6 @@ def _sort_by_time(
     return (X, y, positions) if return_positions else (X, y)
 
 
-def _log_splitter_fallback(cv_type: str, problem_type: str, logger: Any) -> None:
-    """Logs a warning when falling back to plain KFold for an unsupported/mismatched cv_type."""
-    if cv_type == "stratified_k_fold":
-        logger.warning(
-            "stratified_k_fold requested for problem_type='%s' (not classification); "
-            "falling back to plain KFold.",
-            problem_type,
-        )
-    elif cv_type not in ("k_fold", "time_series_split", "shuffle_split", "stratified_k_fold"):
-        logger.warning("Unknown cv_type '%s'; falling back to plain KFold.", cv_type)
-
-
 def _build_splitter(
     cv_type: str,
     n_folds: int,
@@ -532,24 +502,18 @@ def _build_splitter(
     shuffle: bool = True,
     random_state: int = DEFAULT_RANDOM_STATE,
 ) -> Any:
-    """Build a sklearn CV splitter from cv_type string."""
-    if cv_type == "time_series_split":
-        return TimeSeriesSplit(n_splits=n_folds)
-    elif cv_type == "shuffle_split":
-        return ShuffleSplit(n_splits=n_folds, test_size=0.2, random_state=random_state)
-    elif cv_type == "stratified_k_fold" and problem_type == "classification":
-        return StratifiedKFold(
-            n_splits=n_folds,
-            shuffle=shuffle,
-            random_state=random_state if shuffle else None,
+    """Preserve the training warnings before selecting the shared splitter."""
+    from ._tuning.splitters import build_standard_splitter  # noqa: PLC0415 - tuning import cycle
+
+    if cv_type == "stratified_k_fold" and problem_type != "classification":
+        logger.warning(
+            "stratified_k_fold requested for problem_type='%s' (not classification); "
+            "falling back to plain KFold.",
+            problem_type,
         )
-    else:
-        _log_splitter_fallback(cv_type, problem_type, logger)
-        return KFold(
-            n_splits=n_folds,
-            shuffle=shuffle,
-            random_state=random_state if shuffle else None,
-        )
+    elif cv_type not in ("k_fold", "time_series_split", "shuffle_split", "stratified_k_fold"):
+        logger.warning("Unknown cv_type '%s'; falling back to plain KFold.", cv_type)
+    return build_standard_splitter(cv_type, n_folds, problem_type, shuffle, random_state)
 
 
 def _build_kfold_splitter(
@@ -559,22 +523,8 @@ def _build_kfold_splitter(
     random_state: int,
 ) -> Any:
     """Build a StratifiedKFold for classification or plain KFold otherwise."""
-    if problem_type == "classification":
-        return StratifiedKFold(
-            n_splits=n_splits,
-            shuffle=shuffle,
-            random_state=random_state if shuffle else None,
-        )
-    return KFold(
-        n_splits=n_splits,
-        shuffle=shuffle,
-        random_state=random_state if shuffle else None,
-    )
-
-
-def _slice_by_index(data: Any, idx: Any) -> Any:
-    """Slice data (pandas-like via .iloc, or array-like via indexing) by idx."""
-    return data.iloc[idx] if hasattr(data, "iloc") else data[idx]
+    method = "stratified_k_fold" if problem_type == "classification" else "k_fold"
+    return _build_splitter(method, n_splits, problem_type, shuffle, random_state)
 
 
 def _score_metrics_for_problem(
@@ -618,10 +568,9 @@ def _run_inner_cv(
     preflight_weights(sample_weight, inner_splitter, X_train_arr, y_train_arr)
     inner_scores: list[float] = []
     for inner_train_idx, inner_val_idx in inner_splitter.split(X_train_arr, y_train_arr):
-        X_inner_train = _slice_by_index(X_train_fold, inner_train_idx)
-        X_inner_val = _slice_by_index(X_train_fold, inner_val_idx)
-        y_inner_train = _slice_by_index(y_train_fold, inner_train_idx)
-        y_inner_val = _slice_by_index(y_train_fold, inner_val_idx)
+        X_inner_train, X_inner_val, y_inner_train, y_inner_val = _slice_fold_data(
+            X_train_fold, y_train_fold, inner_train_idx, inner_val_idx
+        )
         X_inner_train, y_inner_train, X_inner_val, y_inner_val, inner_weight = (
             _apply_fold_preprocessing(
                 preprocessing,
@@ -766,10 +715,9 @@ def _perform_nested_cv(
             log_callback(f"Nested CV — Outer Fold {fold_idx + 1}/{n_folds}...")
 
         # Slice preserving original types
-        X_train_fold = _slice_by_index(X, train_idx)
-        X_val_fold = _slice_by_index(X, val_idx)
-        y_train_fold = _slice_by_index(y, train_idx)
-        y_val_fold = _slice_by_index(y, val_idx)
+        X_train_fold, X_val_fold, y_train_fold, y_val_fold = _slice_fold_data(
+            X, y, train_idx, val_idx
+        )
 
         # --- Inner loop: diagnostic stability signal ---
         inner_mean = _run_inner_cv(

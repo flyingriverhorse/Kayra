@@ -74,6 +74,16 @@ def test_catalog_tables_match_registry_and_runtime_constructor_sources():
     assert generator.render_document(source) == source
 
 
+def test_catalog_resolves_shared_fit_defaults_and_local_overrides():
+    """Copied and unpacked defaults must retain fit-only settings and isolate sibling models."""
+    defaults = _generator().constructor_defaults()
+    forest = defaults["random_forest_regressor"]
+    assert forest["n_estimators"] == "50"
+    assert forest["min_samples_leaf"] == "2"
+    assert defaults["svc"] == {**defaults["svr"], "probability": "True"}
+    assert "probability" not in defaults["svr"]
+
+
 def test_catalog_check_runs_without_site_packages():
     """Maintainers can detect stale generated tables without installing optional ML libraries."""
     result = subprocess.run(

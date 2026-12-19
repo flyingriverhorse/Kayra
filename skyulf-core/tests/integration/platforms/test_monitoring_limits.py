@@ -30,6 +30,10 @@ from skyulf.profiling.drift import DriftCalculator
         {"monitor_max_rows": 1_000_001},
         {"monitor_max_bytes": 0},
         {"monitor_max_bytes": 1024**3 + 1},
+        {"monitor_max_batches": True},
+        {"monitor_max_batches": 1.5},
+        {"monitor_max_batches": 0},
+        {"monitor_max_batches": 1001},
     ],
 )
 def test_invalid_monitoring_options_fail_at_core_and_bundle_boundaries(settings):
@@ -95,3 +99,21 @@ def test_explicit_local_budgets_override_without_changing_absent_payloads():
     )
     assert config.max_rows == 200_000 and config.max_bytes == 256 * 1024**2
     assert original.payload()["thresholds"] is None
+    assert original.max_batches == 100
+
+
+@pytest.mark.parametrize("limit", [1, 1000])
+def test_history_override_cannot_hide_invalid_sdk_budget(limit):
+    """JSON overrides and the SDK field must each obey the same receipt ceiling."""
+    settings = {
+        "environment": "test",
+        "project": "demo",
+        "model_name": "a.b.model",
+        "model_version": "1",
+        "source_table": "a.b.source",
+        "prediction_table": "a.b.predictions",
+        "thresholds": {"monitor_max_batches": limit},
+    }
+    assert MonitorConfig.from_dict(settings).max_batches == limit
+    with pytest.raises(ValueError, match="max_batches"):
+        MonitorConfig.from_dict(settings | {"max_batches": 1001})

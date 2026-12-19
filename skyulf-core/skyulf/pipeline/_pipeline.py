@@ -9,6 +9,7 @@ import pickle  # nosec B403 - used only for internal pipeline serialization (see
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import replace
+from pathlib import Path
 from typing import Any, cast
 
 import numpy as np
@@ -617,9 +618,10 @@ class SkyulfPipeline:
         ):
             logger.warning(warning)
 
-        transformed_data, _ = FeatureEngineer(
-            self.preprocessing_steps, _validated=True
-        ).fit_transform(data, target_column=target_column)
+        engineer = FeatureEngineer(self.preprocessing_steps, _validated=True)
+        # Split extraction discards the temporary chain's profiling counters.
+        engineer._start_memory_trace = False
+        transformed_data, _ = engineer.fit_transform(data, target_column=target_column)
 
         if not isinstance(transformed_data, SplitDataset):
             raise ValueError(
@@ -1011,14 +1013,22 @@ class SkyulfPipeline:
             "diagram": self.to_mermaid(),
         }
 
-    def save(self, path: str):
-        """Save the pipeline to a file."""
-        # We can use pickle to save the whole object since we removed external dependencies
+    def save(self, path: str | Path) -> None:
+        """Save a versioned directory, or a single pickle for explicit .pkl/.pickle paths."""
+        if Path(path).suffix.lower() not in {".pkl", ".pickle"}:
+            from ..inference import save_pipeline  # noqa: PLC0415
+
+            save_pipeline(self, path)
+            return
         with open(path, "wb") as f:
             pickle.dump(self, f)  # nosec B301 nosemgrep: avoid-pickle -- trusted local artifact save, not attacker-controlled
 
     @classmethod
-    def load(cls, path: str) -> SkyulfPipeline:
-        """Load the pipeline from a file."""
+    def load(cls, path: str | Path) -> SkyulfPipeline:
+        """Load a trusted pipeline directory or an existing single-file pickle."""
+        if Path(path).is_dir():
+            from ..inference import load_pipeline  # noqa: PLC0415
+
+            return load_pipeline(path).pipeline
         with open(path, "rb") as f:
             return pickle.load(f)  # nosec B301 nosemgrep: avoid-pickle -- loads only artifacts previously saved by this same trusted process, not attacker-controlled input

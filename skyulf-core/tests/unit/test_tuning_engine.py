@@ -4,7 +4,6 @@ import importlib.util
 import sys
 import typing
 import warnings
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -17,12 +16,18 @@ from sklearn.pipeline import Pipeline
 from tests.utils.test_case_loader import TestCaseLoader
 
 from skyulf.modeling._evaluation.thresholds import apply_thresholds
-from skyulf.modeling._tuning import engine as engine_mod
 from skyulf.modeling._tuning import splitters as splitters_mod
 from skyulf.modeling._tuning.engine import TuningApplier, TuningCalculator
-from skyulf.modeling._tuning.metrics import resolve_metric
+from skyulf.modeling._tuning.metrics import (
+    CUSTOM_SCORER_BUILDERS,
+    METRIC_ALIAS_MAP,
+    resolve_metric,
+    resolve_scorer,
+)
+from skyulf.modeling._tuning.params import clean_search_space, instantiate_model
 from skyulf.modeling._tuning.schemas import TuningConfig
 from skyulf.modeling._tuning.strategies import halving as halving_mod
+from skyulf.modeling._tuning.strategies import optuna as optuna_mod
 from skyulf.modeling._tuning.strategies import runner as runner_mod
 from skyulf.modeling.base import BaseModelCalculator
 from skyulf.modeling.classification import (
@@ -98,56 +103,51 @@ def test_tuning_calculator_problem_type_regression():
 
 
 # ---------------------------------------------------------------------------
-# _clean_search_space
+# clean_search_space
 # ---------------------------------------------------------------------------
 
 
 def test_clean_search_space_converts_none_string():
     """'none' strings in search space lists should be converted to Python None."""
-    tuner = _tuner_clf()
     space = {"penalty": ["l1", "none", "l2"]}
-    cleaned = tuner._clean_search_space(space)
+    cleaned = clean_search_space(space)
     assert cleaned["penalty"] == ["l1", None, "l2"]
 
 
 def test_clean_search_space_nested_dict():
     """Nested dicts inside search space should be recursively cleaned."""
-    tuner = _tuner_clf()
     space = {"sub": {"penalty": "none", "C": 1.0}}
-    cleaned = tuner._clean_search_space(space)
+    cleaned = clean_search_space(space)
     assert cleaned["sub"]["penalty"] is None
     assert cleaned["sub"]["C"] == 1.0
 
 
 def test_clean_search_space_passthrough():
     """Values that are not 'none' or nested dicts should remain unchanged."""
-    tuner = _tuner_clf()
     space = {"C": [0.1, 1.0, 10.0]}
-    assert tuner._clean_search_space(space) == space
+    assert clean_search_space(space) == space
 
 
 # ---------------------------------------------------------------------------
-# _instantiate_model
+# instantiate_model
 # ---------------------------------------------------------------------------
 
 
 def test_instantiate_model_basic():
-    """_instantiate_model should create a model with the supplied params."""
+    """instantiate_model should create a model with the supplied params."""
     from sklearn.linear_model import LogisticRegression
 
-    model = TuningCalculator._instantiate_model(LogisticRegression, {"C": 5.0})
+    model = instantiate_model(LogisticRegression, {"C": 5.0})
     assert hasattr(model, "fit")
     assert model.C == 5.0
 
 
 def test_instantiate_model_filters_invalid_params():
-    """_instantiate_model should silently ignore params not in the constructor."""
+    """instantiate_model should silently ignore params not in the constructor."""
     from sklearn.linear_model import LogisticRegression
 
     # 'nonexistent_param' is not a LogisticRegression constructor arg
-    model = TuningCalculator._instantiate_model(
-        LogisticRegression, {"C": 2.0, "nonexistent_param": 99}
-    )
+    model = instantiate_model(LogisticRegression, {"C": 2.0, "nonexistent_param": 99})
     assert model.C == 2.0
 
 
@@ -304,6 +304,47 @@ def test_fit_grid_search_returns_model_and_result():
     assert result.best_score > 0
     assert "C" in result.best_params
     assert len(result.trials) == 2  # grid has 2 C values
+
+
+@pytest.mark.parametrize(
+    "strategy,metric,extra,calibrate",
+    [
+        ("grid", "accuracy", {}, False),
+        ("random", "f1", {}, False),
+        ("grid", "neg_log_loss", {}, True),
+        ("grid", "accuracy", {"probability": [True]}, True),
+        ("grid", "accuracy", {"probability": [False]}, False),
+    ],
+)
+def test_svc_calibration_only_where_needed(monkeypatch, strategy, metric, extra, calibrate):
+    """Skip Platt fits in label-only folds without changing the selected model's probabilities."""
+    from sklearn.svm import SVC
+
+    from skyulf.modeling.classification import SVCCalculator
+
+    fitted = []
+    fit = SVC.fit
+
+    def record(model, *args, **kwargs):
+        """Observe calibration on real candidate fits and on the final refit."""
+        fitted.append(model.probability)
+        return fit(model, *args, **kwargs)
+
+    monkeypatch.setattr(SVC, "fit", record)
+    X, y = _clf_xy()
+    config = TuningConfig(
+        strategy=strategy,
+        metric=metric,
+        search_space={"C": [0.5, 1.0], **extra},
+        n_trials=2,
+        cv_folds=3,
+        random_state=11,
+    )
+    model, result = TuningCalculator(SVCCalculator()).fit(X, y, config)
+    expected = extra.get("probability", [True])[0]
+    assert fitted == [calibrate] * 6 + [expected]
+    assert hasattr(model, "predict_proba") == expected
+    assert ("probability" in result.best_params) == ("probability" in extra)
 
 
 def test_fit_grid_search_trials_count():
@@ -939,39 +980,20 @@ def test_optuna_failed_trials_surface_error_in_log_and_message():
 
 
 def _load_optuna_variant(extra_sys_modules: dict[str, Any], resolve_optuna: bool = True):
-    """Execute ``strategies/optuna.py``'s module source fresh, under a distinct
-    module object (not registered in ``sys.modules`` under the canonical name),
-    so the optuna-import fallback branches can be exercised without touching —
-    or corrupting coverage tracking of — the real cached
-    ``skyulf.modeling._tuning.strategies.optuna`` module used by the rest of
-    the suite.
-
-    When ``resolve_optuna`` is True (the default), ``_ensure_optuna_loaded()``
-    is called on the fresh variant *while the injected ``extra_sys_modules``
-    mocks are still active in ``sys.modules``* — before this function's
-    ``finally`` block restores the real ``sys.modules`` — so the lazy loader
-    resolves against the test's mocks rather than the real environment.
-    Callers exercising laziness itself (i.e. asserting resolution has NOT
-    happened yet) should pass ``resolve_optuna=False`` and call
-    ``variant._ensure_optuna_loaded()`` themselves, understanding that by
-    then ``sys.modules`` has already been restored to the real environment.
-    """
+    """Resolve an isolated strategy under temporary imports, leaving shared state intact."""
     saved: dict[str, Any] = {}
     sentinel = object()
     for name, mod in extra_sys_modules.items():
         saved[name] = sys.modules.get(name, sentinel)
         sys.modules[name] = mod
     try:
-        optuna_module_path = Path(engine_mod.__file__).parent / "strategies" / "optuna.py"
-        spec = importlib.util.spec_from_file_location(
-            "skyulf.modeling._tuning.strategies.optuna", optuna_module_path
-        )
+        spec = importlib.util.spec_from_file_location(optuna_mod.__name__, optuna_mod.__file__)
         assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         if resolve_optuna:
             module._ensure_optuna_loaded()
-        return module
+        return module._optuna_state
     finally:
         for name, old in saved.items():
             if old is sentinel:
@@ -981,16 +1003,16 @@ def _load_optuna_variant(extra_sys_modules: dict[str, Any], resolve_optuna: bool
 
 
 def test_optuna_import_failure_disables_optuna():
-    """If 'optuna' itself cannot be imported, HAS_OPTUNA should end up False."""
-    variant = _load_optuna_variant({"optuna": None})
-    assert variant.HAS_OPTUNA is False
+    """If 'optuna' itself cannot be imported, the search must remain unavailable."""
+    state = _load_optuna_variant({"optuna": None})
+    assert state.has_optuna is False
 
 
 def test_optuna_integration_import_all_fallbacks_fail():
     """If optuna is present but none of the integration import paths work,
-    HAS_OPTUNA should be reset to False and a warning logged.
+    the strategy should be unavailable and a warning logged.
     """
-    variant = _load_optuna_variant(
+    state = _load_optuna_variant(
         {
             "optuna.integration": None,
             "optuna.integration.sklearn": None,
@@ -998,7 +1020,7 @@ def test_optuna_integration_import_all_fallbacks_fail():
             "optuna_integration.sklearn": None,
         }
     )
-    assert variant.HAS_OPTUNA is False
+    assert state.has_optuna is False
 
 
 def test_optuna_integration_second_fallback_path_succeeds():
@@ -1011,11 +1033,11 @@ def test_optuna_integration_second_fallback_path_succeeds():
     fake_module = types.ModuleType("optuna.integration.sklearn")
     # __dict__ assignment: ty flags dynamic attribute sets on ModuleType.
     fake_module.__dict__["OptunaSearchCV"] = object()
-    variant = _load_optuna_variant(
+    state = _load_optuna_variant(
         {"optuna.integration": None, "optuna.integration.sklearn": fake_module}
     )
-    assert variant.HAS_OPTUNA is True
-    assert variant.OptunaSearchCV is fake_module.OptunaSearchCV
+    assert state.has_optuna is True
+    assert state.search_cv is fake_module.OptunaSearchCV
 
 
 def test_optuna_integration_third_fallback_path_succeeds():
@@ -1029,15 +1051,15 @@ def test_optuna_integration_third_fallback_path_succeeds():
     fake_module = types.ModuleType("optuna_integration.sklearn")
     # __dict__ assignment: ty flags dynamic attribute sets on ModuleType.
     fake_module.__dict__["OptunaSearchCV"] = object()
-    variant = _load_optuna_variant(
+    state = _load_optuna_variant(
         {
             "optuna.integration": None,
             "optuna.integration.sklearn": None,
             "optuna_integration.sklearn": fake_module,
         }
     )
-    assert variant.HAS_OPTUNA is True
-    assert variant.OptunaSearchCV is fake_module.OptunaSearchCV
+    assert state.has_optuna is True
+    assert state.search_cv is fake_module.OptunaSearchCV
 
 
 def test_importing_engine_does_not_eagerly_resolve_optuna():
@@ -1047,10 +1069,11 @@ def test_importing_engine_does_not_eagerly_resolve_optuna():
     (from `_build_optuna_searcher`, i.e. only when strategy='optuna' is
     actually requested) should trigger resolution.
     """
-    variant = _load_optuna_variant({"optuna": None}, resolve_optuna=False)
-    assert variant.HAS_OPTUNA is False
-    assert variant.OptunaSearchCV is None
-    assert variant._optuna_load_attempted is False
+    state = _load_optuna_variant({"optuna": None}, resolve_optuna=False)
+    assert state.has_optuna is False
+    assert state.search_cv is None
+    assert state.attempted is False
+    assert state.optuna_module is None
 
 
 # ---------------------------------------------------------------------------
@@ -1512,8 +1535,10 @@ def test_fit_optuna_strategy_pruners(pruner_name):
 
 
 def test_fit_optuna_without_optuna_installed_raises(monkeypatch):
-    """If HAS_OPTUNA is False, requesting the optuna strategy should raise ImportError."""
-    monkeypatch.setattr(engine_mod._optuna_state, "has_optuna", False)
+    """Requesting unavailable Optuna should fail even when this test runs in isolation."""
+    state = optuna_mod._OptunaLoadState()
+    state.attempted = True
+    monkeypatch.setattr(optuna_mod, "_optuna_state", state)
     X, y = _clf_xy()
     tuner = TuningCalculator(LogisticRegressionCalculator())
     cfg = TuningConfig(
@@ -1875,31 +1900,57 @@ def _clf_xy_str_split(n: int = 200, seed: int = 42):
 
 def test_resolve_scorer_pins_pos_label_for_string_binary_target():
     """f1/precision/recall scorers default to pos_label=1, which raises for
-    string labels; _resolve_scorer must pin pos_label to the positive class.
+    string labels; resolve_scorer must pin pos_label to the positive class.
     """
-    tuner = _tuner_clf()
     y_str = pd.Series(["no"] * 20 + ["yes"] * 20)
     for metric in ("f1", "precision", "recall"):
-        scorer = tuner._resolve_scorer(metric, y_str)
+        scorer = resolve_scorer(metric, y_str, "classification")
         assert scorer._kwargs.get("pos_label") == "yes"
 
 
 def test_resolve_scorer_keeps_stock_scorer_for_numeric_binary_target():
     """{0, 1} targets keep the stock scorer (pos_label=1 is already valid)."""
-    tuner = _tuner_clf()
     y01 = pd.Series([0] * 20 + [1] * 20)
-    stock = tuner._resolve_scorer("f1", y01)
+    stock = resolve_scorer("f1", y01, "classification")
     assert "pos_label" not in stock._kwargs
     # Non-pos_label metrics and multiclass targets are never rewritten.
     y_str = pd.Series(["no"] * 20 + ["yes"] * 20)
-    assert "pos_label" not in tuner._resolve_scorer("accuracy", y_str)._kwargs
+    assert "pos_label" not in resolve_scorer("accuracy", y_str, "classification")._kwargs
     y_multi = pd.Series(["a"] * 10 + ["b"] * 10 + ["c"] * 10)
-    assert "pos_label" not in tuner._resolve_scorer("f1", y_multi)._kwargs
+    assert "pos_label" not in resolve_scorer("f1", y_multi, "classification")._kwargs
 
 
 # ---------------------------------------------------------------------------
 # Metrics the tuning surface advertises but sklearn has no scorer name for (OC-67)
 # ---------------------------------------------------------------------------
+
+
+def test_regression_rejects_classification_aliases_and_custom_scorers():
+    """Reject classification metrics before a regression trial starts, including legacy names."""
+    regression = {"mse", "mae", "rmse", "r2", "explained_variance"}
+    classification = {
+        "accuracy",
+        "balanced_accuracy",
+        "f1",
+        "f1_weighted",
+        "precision",
+        "recall",
+        "roc_auc",
+        "roc_auc_ovr",
+        "roc_auc_ovo",
+        "roc_auc_ovr_weighted",
+        "roc_auc_ovo_weighted",
+        "pr_auc",
+        "log_loss",
+        "matthews_corrcoef",
+    }
+    custom = {"pr_auc_weighted", "g_score"}
+    assert METRIC_ALIAS_MAP.keys() == regression | classification
+    assert CUSTOM_SCORER_BUILDERS.keys() == custom
+    for metric in sorted(classification | custom | {"roc_auc_weighted"}):
+        with pytest.raises(ValueError, match=f"You selected '{metric}'.*Regression model"):
+            resolve_metric(TuningConfig(metric=metric), None, "regression")
+
 
 _TUNE_METRIC_LABEL_SPACES = [
     pytest.param(pd.Series([0] * 20 + [1] * 20), id="binary"),
@@ -1921,7 +1972,7 @@ def test_pr_auc_family_and_g_score_resolve_to_a_working_scorer(metric, y):
     X = pd.DataFrame({"x": np.arange(len(y), dtype=float) % 7})
     model = LogisticRegression(max_iter=300).fit(X, y)
 
-    score = _tuner_clf()._resolve_scorer(resolved, y)(model, X, y)
+    score = resolve_scorer(resolved, y, "classification")(model, X, y)
 
     assert np.isfinite(score)
 
@@ -2041,30 +2092,34 @@ def test_tune_threshold_seeds_on_string_binary_target():
 # ---------------------------------------------------------------------------
 
 
-def test_tune_search_phase_honors_cv_random_state(monkeypatch):
+@pytest.fixture
+def captured_kfold(monkeypatch):
+    """Observe the splitter actually used by the search, including KFold subclasses."""
+    captured: dict[str, Any] = {}
+    split = splitters_mod.KFold.split
+
+    def record(cv, *args, **kwargs):
+        """Record effective settings without changing the generated indices."""
+        captured.update(shuffle=cv.shuffle, random_state=cv.random_state)
+        return split(cv, *args, **kwargs)
+
+    monkeypatch.setattr(splitters_mod.KFold, "split", record)
+    return captured
+
+
+def test_tune_search_phase_honors_cv_random_state(captured_kfold):
     """The search-phase CV splitter must use cv_random_state, not random_state."""
     X, y = _clf_xy()
     tuner = _tuner_clf()
     cfg = _clf_config(cv_random_state=123, random_state=999)  # default cv_type="k_fold"
 
-    captured: dict[str, Any] = {}
-    real_kfold = splitters_mod.KFold
-
-    class _CapturingKFold(real_kfold):
-        def __init__(self, *args, **kwargs):
-            captured["shuffle"] = kwargs.get("shuffle")
-            captured["random_state"] = kwargs.get("random_state")
-            super().__init__(*args, **kwargs)
-
-    monkeypatch.setattr(splitters_mod, "KFold", _CapturingKFold)
-
     tuner.fit(X, y, config=cfg)
 
-    assert captured["random_state"] == 123
-    assert captured["shuffle"] is True
+    assert captured_kfold["random_state"] == 123
+    assert captured_kfold["shuffle"] is True
 
 
-def test_tune_search_phase_honors_cv_shuffle_false(monkeypatch):
+def test_tune_search_phase_honors_cv_shuffle_false(captured_kfold):
     """cv_shuffle=False must produce shuffle=False and random_state=None (sklearn
     raises ValueError if random_state is set while shuffle=False).
     """
@@ -2072,23 +2127,12 @@ def test_tune_search_phase_honors_cv_shuffle_false(monkeypatch):
     tuner = _tuner_clf()
     cfg = _clf_config(cv_shuffle=False, cv_random_state=123)  # default cv_type="k_fold"
 
-    captured: dict[str, Any] = {}
-    real_kfold = splitters_mod.KFold
-
-    class _CapturingKFold(real_kfold):
-        def __init__(self, *args, **kwargs):
-            captured["shuffle"] = kwargs.get("shuffle")
-            captured["random_state"] = kwargs.get("random_state")
-            super().__init__(*args, **kwargs)
-
-    monkeypatch.setattr(splitters_mod, "KFold", _CapturingKFold)
-
     # Should not raise despite cv_random_state being set, since shuffle=False
     # must force random_state=None internally.
     tuner.fit(X, y, config=cfg)
 
-    assert captured["shuffle"] is False
-    assert captured["random_state"] is None
+    assert captured_kfold["shuffle"] is False
+    assert captured_kfold["random_state"] is None
 
 
 def test_tune_search_phase_shuffle_split_honors_cv_random_state(monkeypatch):

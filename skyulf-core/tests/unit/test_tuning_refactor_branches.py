@@ -20,6 +20,30 @@ from skyulf.modeling.regression import RidgeRegressionCalculator
 from skyulf.preprocessing.fold_adapter import FeatureEngineerFoldAdapter
 
 
+def test_convergence_warnings_preserve_interleaved_diagnostics():
+    """Convergence callbacks must see unrelated warnings in their original order."""
+    from skyulf.modeling.sklearn_wrapper import _convergence_warnings
+
+    class SolverWarning(ConvergenceWarning):
+        """A solver-specific convergence warning follows the same reporting path."""
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        warnings.warn_explicit("first", SolverWarning, "solver.py", 10)
+        warnings.warn_explicit("middle", RuntimeWarning, "solver.py", 20)
+        warnings.warn_explicit("last", ConvergenceWarning, "solver.py", 30)
+
+    with warnings.catch_warnings(record=True) as replayed:
+        warnings.simplefilter("always")
+        events = [(str(w.message), len(replayed)) for w in _convergence_warnings(caught)]
+
+    assert events == [("first", 0), ("last", 1)]
+    assert len(replayed) == 1
+    assert replayed[0].category is RuntimeWarning
+    assert str(replayed[0].message) == "middle"
+    assert (replayed[0].filename, replayed[0].lineno) == ("solver.py", 20)
+
+
 @pytest.mark.parametrize("with_callback", [False, True])
 def test_search_and_refit_convergence_are_reported_without_aborting(caplog, with_callback):
     """SDK callers without callbacks still receive separate search and refit diagnostics."""

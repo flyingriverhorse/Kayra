@@ -226,6 +226,112 @@ def test_incompatible_existing_store_fails_before_any_ddl(defect):
     assert mutations(spark) == []
 
 
+def _create_race(monkeypatch, error, *, name="model_inventory", defect=None):
+    """Raise a DDL error after a concurrent creator wins or fails to register a table."""
+    spark = existing_store()
+    full_name = f"ops.monitoring.{name}"
+    del spark.objects[full_name]
+    execute = spark.sql
+
+    def race(statement):
+        """Keep normal schema creation and metadata inspection on the real bootstrap path."""
+        result = execute(statement)
+        if statement.startswith(("CREATE TABLE", "CREATE VIEW")):
+            if defect == "absent":
+                del spark.objects[full_name]
+            elif defect:
+                spark.objects[full_name][defect] = "incorrect"
+            raise error
+        return result
+
+    monkeypatch.setattr(spark, "sql", race)
+    return spark
+
+
+@pytest.mark.parametrize("kind", ["getCondition", "getErrorClass", "java", "connect", "spark4"])
+def test_concurrent_protocol_change_reuses_verified_table(monkeypatch, kind):
+    """A competing first Delta commit can raise despite IF NOT EXISTS."""
+    error = RuntimeError()
+    if kind == "java":
+        java = Mock()
+        java.getClass.return_value.getName.return_value = (
+            "io.delta.exceptions.ProtocolChangedException"
+        )
+        monkeypatch.setattr(error, "java_exception", java, raising=False)
+    elif kind in {"connect", "spark4"}:
+        error = type(
+            "ProtocolChangedException", (Exception,), {"__module__": "delta.connect.exceptions"}
+        )()
+        if kind == "spark4":
+            # The deprecated fallback raises if FutureWarning is treated as an error.
+            legacy = Mock(side_effect=FutureWarning("Use getCondition"))
+            monkeypatch.setattr(error, "getCondition", lambda: None, raising=False)
+            monkeypatch.setattr(error, "getErrorClass", legacy, raising=False)
+    else:
+        setattr(error, kind, lambda: "DELTA_PROTOCOL_CHANGED")
+    spark = _create_race(monkeypatch, error)
+    assert ensure(spark) == "ops.monitoring"
+    assert len(mutations(spark)) == 2  # One schema and one table, no DDL retry.
+
+
+@pytest.mark.parametrize("defect", ["absent", "owner", "schema", "isolation"])
+@pytest.mark.parametrize(
+    "condition", ["DELTA_PROTOCOL_CHANGED", "DELTA_CREATE_TABLE_WITH_NON_EMPTY_LOCATION"]
+)
+def test_create_conflict_requires_a_compatible_winner(monkeypatch, defect, condition):
+    """A failed first commit never excuses missing, foreign, or incompatible storage."""
+    error = RuntimeError()
+    monkeypatch.setattr(error, "getCondition", lambda: condition, raising=False)
+    spark = _create_race(monkeypatch, error, defect=defect)
+    sleep = Mock()
+    monkeypatch.setattr(store, "time", SimpleNamespace(sleep=sleep))
+    with pytest.raises(RuntimeError if defect == "absent" else ValueError) as caught:
+        ensure(spark)
+    if defect == "absent":
+        assert caught.value is error
+        assert sleep.call_count == 3
+    else:
+        sleep.assert_not_called()
+    assert len(mutations(spark)) == 2
+
+
+@pytest.mark.parametrize(
+    "condition", ["DELTA_PROTOCOL_CHANGED", "DELTA_CREATE_TABLE_WITH_NON_EMPTY_LOCATION"]
+)
+def test_create_conflict_waits_for_winner_to_appear_in_catalog(monkeypatch, condition):
+    """The first Delta commit can precede catalog visibility without requiring another DDL."""
+    error = RuntimeError()
+    monkeypatch.setattr(error, "getCondition", lambda: condition, raising=False)
+    spark = _create_race(monkeypatch, error, defect="absent")
+    name = "ops.monitoring.model_inventory"
+    winner = existing_store().objects[name]
+    sleep = Mock(side_effect=lambda delay: spark.objects.update({name: winner}))
+    monkeypatch.setattr(store, "time", SimpleNamespace(sleep=sleep))
+    assert ensure(spark) == "ops.monitoring"
+    sleep.assert_called_once()
+    assert len(mutations(spark)) == 2
+
+
+@pytest.mark.parametrize(
+    ("name", "condition"),
+    [
+        ("metric_history", "DELTA_PROTOCOL_CHANGED"),
+        ("metric_history", "DELTA_CREATE_TABLE_WITH_NON_EMPTY_LOCATION"),
+        ("model_inventory", "DELTA_CREATE_TABLE_WITH_NON_EMPTY_LOCATION.OTHER"),
+        ("model_inventory", "DELTA_PROTOCOL_CHANGED.OTHER"),
+        ("model_inventory", None),
+    ],
+)
+def test_create_race_preserves_unrelated_errors_and_views(monkeypatch, name, condition):
+    """An error message containing the Delta code cannot authorize adoption."""
+    error = RuntimeError("[DELTA_PROTOCOL_CHANGED]")
+    monkeypatch.setattr(error, "getCondition", lambda: condition, raising=False)
+    spark = _create_race(monkeypatch, error, name=name)
+    with pytest.raises(RuntimeError) as caught:
+        ensure(spark)
+    assert caught.value is error
+
+
 def test_concurrent_foreign_creation_is_rejected_before_enrollment():
     """A CREATE IF NOT EXISTS race must not relabel or populate an unrelated table."""
     spark = StoreSpark()
@@ -285,12 +391,17 @@ def test_unconfigured_or_development_producer_never_provisions(changes):
     assert spark.statements == []
 
 
-def test_activation_bootstraps_before_first_inventory_merge():
+def test_activation_bootstraps_before_first_inventory_merge(monkeypatch):
     """The activated version must appear before its first scoring run."""
     from skyulf.integrations.databricks.observability.monitoring.monitoring_registration import (
         register_deployed_monitor,
     )
+    from skyulf.integrations.databricks.observability.monitoring.spark import (
+        spark_monitoring_reference,
+    )
 
+    prepare = Mock()
+    monkeypatch.setattr(spark_monitoring_reference, "prepare_spark_monitoring_reference", prepare)
     spark = StoreSpark()
     payload = {
         "action": "approve",
@@ -299,6 +410,7 @@ def test_activation_bootstraps_before_first_inventory_merge():
     result = register_deployed_monitor(
         spark, workflow(), settings(), payload, activation_started_ms=123
     )
+    assert prepare.call_count == 1
     assert result is not None
     assert result["inventory_table"] == "ops.monitoring.model_inventory"
     assert len(spark.objects) == 12
