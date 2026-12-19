@@ -19,7 +19,7 @@ from ...databricks.feature_store.scoring import (
 )
 from ..registration.registry import download_registered_package, validate_registry_options
 from ..shared._client import make_registry_client
-from ..shared._model_metadata import mlflow_dtype, normalized_dtype
+from ..shared._model_metadata import mlflow_dtype, normalized_dtype, signature_inputs
 from ..shared._nullable_transport import TRANSPORT_KEY, transport_spec
 from ._spark_environment import package_source_root, source_digest
 from ._spark_output import (
@@ -227,17 +227,10 @@ def _validate_signature(signature: Any, inputs: list, outputs: tuple) -> None:
 
 def _expected_inputs(inputs: list) -> list:
     """Resolve exact saved transport and scalar aliases for signature admission."""
-    spec = transport_spec(inputs)
-    encoded = spec["columns"] if spec else {}
-    return [
-        (name, mlflow_dtype("string" if name in encoded else _normalized_dtype(dtype)))
-        for name, dtype in inputs
-    ]
+    return [(name, mlflow_dtype(dtype)) for name, dtype in signature_inputs(inputs)]
 
 
-def _normalized_dtype(dtype: str) -> str:
-    """Translate pandas scalar aliases into the package's MLflow type vocabulary."""
-    return normalized_dtype(dtype)
+_normalized_dtype = normalized_dtype
 
 
 def _spark_type(dtype: str) -> Any:
@@ -360,7 +353,8 @@ def predict_spark_pyfunc(
     import mlflow  # noqa: PLC0415  # ty: ignore[unresolved-import]
     from pyspark.sql import types  # noqa: PLC0415  # ty: ignore[unresolved-import]
 
-    result_type = _result_type(types, outputs, _nullable(artifact), keys)
+    nullable = nullable_outputs(artifact)
+    result_type = _result_type(types, outputs, nullable, keys)
     named = _named_inputs(frame, inputs)
     udf = mlflow.pyfunc.spark_udf(
         spark,
@@ -369,7 +363,7 @@ def predict_spark_pyfunc(
         env_manager=env_manager,
         params=udf_params,
     )
-    return _keyed_result(frame, keys, outputs, udf(named), nullable=_nullable(artifact))
+    return _keyed_result(frame, keys, outputs, udf(named), nullable=nullable)
 
 
 def _predict_feature_frame(
@@ -388,7 +382,8 @@ def _predict_feature_frame(
     from pyspark.sql import functions, types  # noqa: PLC0415  # ty: ignore[unresolved-import]
 
     validate_feature_snapshot(spark, artifact)
-    result_type = _result_type(types, outputs, _nullable(artifact), keys)
+    nullable = nullable_outputs(artifact)
+    result_type = _result_type(types, outputs, nullable, keys)
     scored = native_feature_score(
         frame,
         model_uri=model_uri,
@@ -400,9 +395,7 @@ def _predict_feature_frame(
     )
     if scored.schema["prediction"].dataType != result_type:
         raise ValueError("Native feature prediction schema differs from the artifact contract.")
-    result = _keyed_result(
-        scored, keys, outputs, functions.col("prediction"), nullable=_nullable(artifact)
-    )
+    result = _keyed_result(scored, keys, outputs, functions.col("prediction"), nullable=nullable)
     _validate_feature_keys(frame, result, keys)
     validate_feature_snapshot(spark, artifact)
     return result
@@ -419,11 +412,6 @@ def _validate_feature_keys(source: Any, output: Any, keys: tuple[str, ...]) -> N
     unexpected = output_rows.frame.join(source_rows.frame, on=list(keys), how="left_anti")
     if unexpected.limit(1).count():
         raise ValueError("Native feature lookup changed source record keys.")
-
-
-def _nullable(artifact: Any) -> bool:
-    """Saved scoring rules leave predictions and rule outputs null for excluded rows."""
-    return nullable_outputs(artifact)
 
 
 def _result_type(types: Any, outputs: tuple, nullable: bool, keys: tuple[str, ...] = ()) -> Any:

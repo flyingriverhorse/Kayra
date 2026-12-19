@@ -1,7 +1,7 @@
 """Optional MLflow packaging for a complete pinned, locally executable model set."""
 
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from copy import deepcopy
 from dataclasses import replace
 from functools import partial
@@ -16,6 +16,7 @@ from skyulf.integrations.mlflow.shared._model_metadata import (
     column_schema,
     normalized_dtype,
     scrub_local_artifact_uri,
+    signature_inputs,
 )
 
 from ....inference.fitted_pipeline import (
@@ -67,6 +68,11 @@ from ..spark.spark_model import (
 from .pipeline_model import pip_requirements, validate_model_destination
 
 
+def _inputs(artifact: ModelSetArtifact) -> Iterator[tuple[str, str]]:
+    """Read each model-set input in its declared order."""
+    return ((column.name, column.dtype) for column in artifact.manifest.input_schema)
+
+
 class SkyulfModelSetPythonModel(mlflow.pyfunc.PythonModel):
     """Execute the frozen components and composition shipped in one package."""
 
@@ -98,7 +104,7 @@ class SkyulfModelSetPythonModel(mlflow.pyfunc.PythonModel):
         self.input_transport()
         saved_online_policy(
             getattr(self, "_online_policy", None),
-            {column.name: column.dtype for column in self._artifact.manifest.input_schema},
+            dict(_inputs(self._artifact)),
             getattr(context, "model_config", None),
         )
         validate_worker_certificate(
@@ -113,7 +119,7 @@ class SkyulfModelSetPythonModel(mlflow.pyfunc.PythonModel):
             raise RuntimeError("SkyulfModelSetPythonModel.load_context() was not called.")
         return validated_transport(
             getattr(self, "_input_transport", None),
-            ((column.name, column.dtype) for column in self._artifact.manifest.input_schema),
+            _inputs(self._artifact),
         )
 
     def predict(
@@ -127,14 +133,14 @@ class SkyulfModelSetPythonModel(mlflow.pyfunc.PythonModel):
             raise TypeError("Skyulf model set pyfunc requires a pandas DataFrame.")
         policy = saved_online_policy(
             getattr(self, "_online_policy", None),
-            {column.name: column.dtype for column in self._artifact.manifest.input_schema},
+            dict(_inputs(self._artifact)),
         )
         validate_online_features(model_input, policy)
         spark_output = require_spark_output(params, getattr(self, "_safety_certificate", None))
         model_input = decode_frame(model_input, self.input_transport())
         model_input = restore_nullable_dtypes(
             model_input,
-            ((column.name, column.dtype) for column in self._artifact.manifest.input_schema),
+            _inputs(self._artifact),
         )
         result = score_prediction_batches(
             model_input, partial(predict_model_set, artifact=self._artifact), params, spark_output
@@ -176,9 +182,7 @@ def model_set_save_options(
     artifact: ModelSetArtifact, directory: Path, *, online_policy: OnlineFeaturePolicy | None = None
 ) -> dict[str, Any]:
     """Build the identical set wrapper and immutable evidence for every logger."""
-    transport = transport_spec(
-        (column.name, column.dtype) for column in artifact.manifest.input_schema
-    )
+    transport = transport_spec(_inputs(artifact))
     certificate = optional_partition_certificate(artifact)
     options, source_sha256 = pyfunc_environment(
         directory, _set_requirements(artifact), spark_certified=bool(certificate)
@@ -210,17 +214,10 @@ def _signature(artifact: ModelSetArtifact, *, spark_certified: bool = False) -> 
     """Require an exact MLflow scalar representation for every input and output."""
     from mlflow.models import ModelSignature  # noqa: PLC0415  # ty: ignore[unresolved-import]
 
-    transport = transport_spec(
-        (column.name, column.dtype) for column in artifact.manifest.input_schema
-    )
-    encoded = transport["columns"] if transport else {}
-
+    inputs = signature_inputs(_inputs(artifact))
     options = {"params": spark_output_params()} if spark_certified else {}
     return ModelSignature(
-        inputs=column_schema(
-            (c.name, "string" if c.name in encoded else normalized_dtype(c.dtype))
-            for c in artifact.manifest.input_schema
-        ),
+        inputs=column_schema(inputs),
         outputs=column_schema(
             (c.name, normalized_dtype(c.dtype)) for c in model_set_output_schema(artifact)
         ),

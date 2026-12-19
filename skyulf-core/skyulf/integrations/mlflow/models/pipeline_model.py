@@ -5,6 +5,7 @@ certify row-local HTTP serving or Spark partition safety.
 """
 
 import tempfile
+from collections.abc import Iterator
 from copy import deepcopy
 from functools import partial
 from pathlib import Path
@@ -13,11 +14,12 @@ from typing import Any
 import mlflow  # ty: ignore[unresolved-import]
 import pandas as pd
 
-import skyulf.integrations.mlflow.shared._model_metadata as model_metadata
 from skyulf.integrations.mlflow.shared._client import make_tracking_client
 from skyulf.integrations.mlflow.shared._model_metadata import (
     column_schema,
+    normalized_dtype,
     scrub_local_artifact_uri,
+    signature_inputs,
 )
 
 from ....inference.fitted_pipeline import (
@@ -61,6 +63,11 @@ from ..spark.spark_model import (
 )
 
 
+def _inputs(artifact: FittedPipelineArtifact) -> Iterator[tuple[str, str]]:
+    """Pair fitted names with their exact dtypes in manifest order."""
+    return zip(artifact.manifest.input_columns, artifact.manifest.input_dtypes, strict=True)
+
+
 class SkyulfPipelinePythonModel(mlflow.pyfunc.PythonModel):
     """Load one fitted pandas/Polars pipeline and retain its recorded execution engine."""
 
@@ -92,13 +99,7 @@ class SkyulfPipelinePythonModel(mlflow.pyfunc.PythonModel):
         self.input_transport()
         saved_online_policy(
             getattr(self, "_online_policy", None),
-            dict(
-                zip(
-                    self._artifact.manifest.input_columns,
-                    self._artifact.manifest.input_dtypes,
-                    strict=True,
-                )
-            ),
+            dict(_inputs(self._artifact)),
             getattr(context, "model_config", None),
         )
         validate_worker_certificate(
@@ -111,10 +112,9 @@ class SkyulfPipelinePythonModel(mlflow.pyfunc.PythonModel):
         """Return a detached transport contract checked against the loaded artifact."""
         if self._artifact is None:
             raise RuntimeError("SkyulfPipelinePythonModel.load_context() was not called.")
-        manifest = self._artifact.manifest
         return validated_transport(
             getattr(self, "_input_transport", None),
-            zip(manifest.input_columns, manifest.input_dtypes, strict=True),
+            _inputs(self._artifact),
         )
 
     def predict(
@@ -128,13 +128,7 @@ class SkyulfPipelinePythonModel(mlflow.pyfunc.PythonModel):
             raise TypeError("Skyulf local pyfunc requires a pandas DataFrame.")
         policy = saved_online_policy(
             getattr(self, "_online_policy", None),
-            dict(
-                zip(
-                    self._artifact.manifest.input_columns,
-                    self._artifact.manifest.input_dtypes,
-                    strict=True,
-                )
-            ),
+            dict(_inputs(self._artifact)),
         )
         validate_online_features(model_input, policy)
         spark_output = require_spark_output(params, getattr(self, "_safety_certificate", None))
@@ -187,9 +181,7 @@ def pipeline_model_save_options(
     online_policy: OnlineFeaturePolicy | None = None,
 ) -> dict[str, Any]:
     """Share the exact fitted pyfunc, schema and worker evidence across loggers."""
-    transport = transport_spec(
-        zip(artifact.manifest.input_columns, artifact.manifest.input_dtypes, strict=True)
-    )
+    transport = transport_spec(_inputs(artifact))
     certificate = optional_partition_certificate(artifact)
     options, source_sha256 = pyfunc_environment(
         directory, pip_requirements(artifact), spark_certified=bool(certificate)
@@ -219,24 +211,13 @@ def pipeline_model_save_options(
     }
 
 
-def normalized_dtype(dtype: str) -> str:
-    """Map fitted pandas/Polars labels to the supported MLflow scalar vocabulary."""
-    return model_metadata.normalized_dtype(dtype)
-
-
 def _signature(artifact: FittedPipelineArtifact, *, spark_certified: bool = False) -> Any:
     """Declare ordered raw inputs and prediction/probability output columns."""
     from mlflow.models import (  # noqa: PLC0415 - optional dependency boundary  # ty: ignore[unresolved-import]
         ModelSignature,
     )
 
-    manifest = artifact.manifest
-    transport = transport_spec(zip(manifest.input_columns, manifest.input_dtypes, strict=True))
-    encoded = transport["columns"] if transport else {}
-    inputs = column_schema(
-        (name, "string" if name in encoded else normalized_dtype(dtype))
-        for name, dtype in zip(manifest.input_columns, manifest.input_dtypes, strict=True)
-    )
+    inputs = column_schema(signature_inputs(_inputs(artifact)))
     outputs = column_schema(
         (column.name, column.dtype) for column in scoring_output_schema(artifact)
     )
@@ -247,9 +228,7 @@ def _signature(artifact: FittedPipelineArtifact, *, spark_certified: bool = Fals
 def _input_example(artifact: FittedPipelineArtifact) -> pd.DataFrame:
     """Build a synthetic typed row without retaining training data."""
     values: dict[str, pd.Series] = {}
-    for name, dtype in zip(
-        artifact.manifest.input_columns, artifact.manifest.input_dtypes, strict=True
-    ):
+    for name, dtype in _inputs(artifact):
         normalized = normalized_dtype(dtype)
         if normalized == "string":
             values[name] = pd.Series(["example"], dtype="object")
@@ -261,9 +240,7 @@ def _input_example(artifact: FittedPipelineArtifact) -> pd.DataFrame:
             values[name] = pd.Series([0.0], dtype=normalized)
         else:
             raise ValueError(f"Unsupported MLflow local input dtype: {dtype}.")
-    transport = transport_spec(
-        zip(artifact.manifest.input_columns, artifact.manifest.input_dtypes, strict=True)
-    )
+    transport = transport_spec(_inputs(artifact))
     return encode_frame(pd.DataFrame(values), transport)
 
 
@@ -306,6 +283,4 @@ def _restore_nullable_dtypes(frame: pd.DataFrame, artifact: FittedPipelineArtifa
     """
     if artifact.manifest.fitted_engine != "pandas":
         return frame
-    return restore_nullable_dtypes(
-        frame, zip(artifact.manifest.input_columns, artifact.manifest.input_dtypes, strict=True)
-    )
+    return restore_nullable_dtypes(frame, _inputs(artifact))
