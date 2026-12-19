@@ -635,7 +635,7 @@ def test_job_pins_alias_once_and_compares_both_paths(prepared_job, sample_rows):
     assert api.sample_serving_rows.call_args.kwargs["rows"] == (
         20 if sample_rows is None else sample_rows
     )
-    assert events == ["endpoint", "sql", "grants", "rest", "sql_smoke"]
+    assert events == ["endpoint", "sql", "rest", "sql_smoke", "grants"]
     registry.get_model_version_by_alias.assert_called_once_with(settings["model_name"], "champion")
     assert prepare.call_args.args[0].model_version == "2"
     assert result["payload_table"] is None
@@ -902,7 +902,7 @@ def test_explicit_version_does_not_read_champion_and_sql_can_be_disabled(prepare
     registry.get_model_version_by_alias.assert_not_called()
     assert result["verification"]["sql_compared"] == 0
     assert result["sql_function"] is None
-    assert events == ["endpoint", "grants", "rest"]
+    assert events == ["endpoint", "rest", "grants"]
 
 
 def test_invalid_verification_fails_before_model_lookup_or_endpoint_write(prepared_job):
@@ -969,14 +969,14 @@ def test_disabled_direct_job_keeps_unused_setting_values_inert():
     assert result == {"status": "DISABLED"}
 
 
-@pytest.mark.parametrize("invalid", ["permissions", "sql_schema", "empty"])
+@pytest.mark.parametrize("invalid", ["permissions", "function_permissions", "sql_schema", "empty"])
 def test_job_preflight_failure_never_mutates_endpoint(prepared_job, invalid):
     """Bad grants, unsupported SQL inputs and empty samples fail before paid-resource writes."""
     from dataclasses import replace
 
     api, settings, registry, prepare, ensure, events = prepared_job
-    if invalid == "permissions":
-        settings["permissions"] = [{"group_name": "users", "level": "CAN_MANAGE"}]
+    if invalid in {"permissions", "function_permissions"}:
+        settings[invalid] = [{"group_name": "users", "level": "CAN_MANAGE"}]
     elif invalid == "sql_schema":
         prepare.return_value = replace(
             prepare.return_value,
@@ -997,14 +997,27 @@ def test_job_preflight_failure_never_mutates_endpoint(prepared_job, invalid):
     assert events == []
 
 
-def test_prediction_mismatch_fails_and_keeps_endpoint_for_inspection(prepared_job):
-    """An updated endpoint is never described as verified when inference disagrees."""
-    api, settings, registry, prepare, ensure, events = prepared_job
-    api.query_named_records.side_effect = None
-    api.query_named_records.return_value = SimpleNamespace(
-        predictions=[{"prediction": 9.0}, {"prediction": 6.0}]
-    )
-    with pytest.raises(ValueError, match="REST predictions differ"):
+@pytest.mark.parametrize("channel", ["REST", "SQL"])
+@pytest.mark.parametrize("failure", ["mismatch", "unavailable"])
+def test_failed_verification_keeps_endpoint_without_new_caller_grants(
+    prepared_job, channel, failure
+):
+    """Callers must not gain query or execute rights when either channel fails verification."""
+    api, settings, registry, _, ensure, _ = prepared_job
+    settings["permissions"] = [{"group_name": "callers"}]
+    settings["function_permissions"] = [{"group_name": "sql-callers"}]
+    query = api.query_named_records if channel == "REST" else api._sql_predictions
+    if failure == "unavailable":
+        query.side_effect = RuntimeError("unavailable")
+        error = pytest.raises(RuntimeError, match="unavailable")
+    else:
+        predictions = [{"prediction": 9.0}, {"prediction": 6.0}]
+        query.side_effect = None
+        query.return_value = (
+            SimpleNamespace(predictions=predictions) if channel == "REST" else predictions
+        )
+        error = pytest.raises(ValueError, match=f"{channel} predictions differ")
+    with error:
         api.run_serving_endpoint(
             None,
             settings,
@@ -1012,8 +1025,10 @@ def test_prediction_mismatch_fails_and_keeps_endpoint_for_inspection(prepared_jo
             client=Mock(),
             registry_client=registry,
         )
-    assert ensure.call_count == 1
-    assert "sql_smoke" not in events
+    ensure.assert_called_once()
+    if channel == "REST":
+        api._sql_predictions.assert_not_called()
+    api.grant_serving_access.assert_not_called()
 
 
 def test_job_rejects_outer_timeout_shorter_than_readiness(endpoint_project, monkeypatch):

@@ -524,6 +524,12 @@ def run_serving_endpoint(
     sql_result = (
         ensure_owned_sql_function(spark, client, function, ownership=owner) if function else None
     )
+    rest = query_named_records(client, plan, records)
+    counts = {
+        "sampled": len(raw),
+        "rest_compared": verify_serving_predictions(expected, rest.predictions, channel="REST"),
+        "sql_compared": _verify_sql_predictions(function, sql_sample, expected),
+    }
     grant_serving_access(
         spark,
         client,
@@ -532,12 +538,6 @@ def run_serving_endpoint(
         function_principals=settings["function_permissions"],
         function_name=None if function is None else function.function_name,
     )
-    rest = query_named_records(client, plan, records)
-    counts = {
-        "sampled": len(raw),
-        "rest_compared": verify_serving_predictions(expected, rest.predictions, channel="REST"),
-        "sql_compared": _verify_sql_predictions(function, sql_sample, expected),
-    }
     return {
         **result,
         "status": "READY",
