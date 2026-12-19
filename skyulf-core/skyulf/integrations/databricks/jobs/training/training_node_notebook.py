@@ -1,6 +1,7 @@
 """Thin notebook boundaries for named training tasks and independent report leaves."""
 
 import json
+from functools import cache, partial
 from typing import Any
 
 from ...lifecycle._lifecycle_state import LifecycleContext, PhaseStore
@@ -75,18 +76,20 @@ def run_initialize_models_notebook(spark: Any, dbutils: Any, *, display_html: An
     action = values.get("lifecycle_action", "train")
     operator_options(action, values)
     serving = active_serving_settings(values)  # fail before training or alias changes
-    settings = load_project_model_set(values)
+    # Keep declaration errors ahead of workflow validation, even for operator actions.
+    workflow = cache(partial(read_notebook_config, values))
+    settings = load_project_model_set(values, base_config=workflow)
     require_serving_model(serving, None if settings is None else settings["model_name"])
     source = ""
     if action == "train":
-        configs = load_training_branch_configs(values)
+        configs = load_training_branch_configs(values, base_config=workflow())
         validate_model_task_names(values, set(configs))
         if settings is not None:
             settings, source = capture_set_rules(values, settings)
     else:
         if settings is None:
             raise ValueError("Enable a model set before running model-set operations.")
-        configs = {"operator": read_notebook_config(values)}
+        configs = {"operator": workflow()}
     tracking_uri = next(iter(configs.values())).get("tracking_uri", "databricks")
     outcome = initialize_branch_training(
         spark,
@@ -98,7 +101,7 @@ def run_initialize_models_notebook(spark: Any, dbutils: Any, *, display_html: An
         experiment_name=values["experiment_name"],
         action=action,
         operator_values=values,
-        score_handoff=read_notebook_config(values)["score_handoff"],
+        score_handoff=workflow()["score_handoff"],
     )
     dbutils.jobs.taskValues.set(key="tracking_uri", value=tracking_uri)
     dbutils.jobs.taskValues.set(

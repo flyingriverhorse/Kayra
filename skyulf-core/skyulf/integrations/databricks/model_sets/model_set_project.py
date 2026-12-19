@@ -69,13 +69,16 @@ from .model_set_output import publication_policy, publication_views
 
 
 def load_project_model_set(
-    values: dict[str, str], base_config: dict[str, Any] | None = None
+    values: dict[str, str],
+    base_config: dict[str, Any] | Callable[[], dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
     """Resolve optional set destinations without loading training or composition source."""
     path, declared = _project_set_declaration(values)
     if path is None:
         return None
     base = read_notebook_config(values) if base_config is None else base_config
+    if not isinstance(base, dict):
+        base = base()
     settings = declared if declared is not None else _python_set_settings(path)
     if settings is None:
         return None

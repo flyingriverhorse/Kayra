@@ -99,14 +99,16 @@ def _branch_config(
     )
 
 
-def load_training_branch_configs(values: dict[str, str]) -> dict[str, dict[str, Any]]:
+def load_training_branch_configs(
+    values: dict[str, str], *, base_config: dict[str, Any] | None = None
+) -> dict[str, dict[str, Any]]:
     """Resolve independent full workflows with the deployed target's ownership rules.
 
     Workflow overlays replace whole top-level values, including ``pipeline``.
     They never merge nested model settings from a different target. All feature
     packages are captured before the service validates and reads remote data.
     """
-    base = read_notebook_config(values)
+    base = read_notebook_config(values) if base_config is None else base_config
     _training_only(base, allow_set_handoff=True)
     modeling = Path(values["config_path"]).parent.parent / "src/modeling"
     yaml = read_training_config(Path(values["config_path"]).parent)
