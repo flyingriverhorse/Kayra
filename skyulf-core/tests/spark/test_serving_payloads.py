@@ -323,7 +323,10 @@ def test_partial_capture_metrics_preserve_drift_and_performance_eligibility(
         render_drift_output,
     )
     from skyulf.integrations.databricks.observability.monitoring.monitoring_store import result_row
-    from skyulf.integrations.databricks.observability.monitoring.serving import serving_labels
+    from skyulf.integrations.databricks.observability.monitoring.serving import (
+        serving_labels,
+        serving_observation,
+    )
     from skyulf.integrations.databricks.observability.monitoring.serving.serving_observation import (
         add_serving_report_details,
     )
@@ -414,7 +417,7 @@ def test_partial_capture_metrics_preserve_drift_and_performance_eligibility(
         "serving": summary,
     }
     monkeypatch.setattr(
-        monitoring_performance,
+        serving_observation,
         "read_serving_observation",
         lambda *a, **kw: (current, predictions, evidence, observed),
     )

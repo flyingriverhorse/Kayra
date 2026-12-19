@@ -2,15 +2,13 @@
 
 import json
 from datetime import UTC, datetime
-from functools import partial
 from typing import Any
 
 from ....mlflow.runs.tracking import TrackingConfig, track_run
 from ....mlflow.shared._client import make_tracking_client
-from ...feature_store.monitoring import bind_observation_reader
 from .monitoring_config import MonitorConfig, qualified_name
 from .monitoring_reference import load_monitoring_reference
-from .monitoring_sources import observation_window, read_current_observation, read_labels
+from .monitoring_sources import observation_readers, observation_window
 from .monitoring_store import (
     enroll_monitor,
     initialize_monitoring_store,
@@ -18,12 +16,8 @@ from .monitoring_store import (
     persist_report,
     result_row,
 )
-from .serving.serving_labels import read_serving_labels, serving_record_keys
-from .serving.serving_observation import (
-    add_serving_report_details,
-    observation_keys,
-    read_serving_observation,
-)
+from .serving.serving_labels import read_serving_labels
+from .serving.serving_observation import add_serving_report_details
 
 
 def observe_model(
@@ -44,19 +38,13 @@ def observe_model(
 
     report_builder = build_monitoring_report
     loader = load_monitoring_reference
-    observation_reader, label_reader = read_current_observation, read_labels
     if config.execution_engine == "spark":
         from .spark.spark_monitoring_metrics import build_spark_monitoring_report  # noqa: PLC0415
         from .spark.spark_monitoring_reference import (  # noqa: PLC0415
             load_spark_monitoring_reference,
         )
-        from .spark.spark_monitoring_sources import (  # noqa: PLC0415
-            read_spark_labels,
-            read_spark_observation,
-        )
 
         loader = load_spark_monitoring_reference
-        observation_reader, label_reader = read_spark_observation, read_spark_labels
         report_builder = build_spark_monitoring_report
     artifact, spec, reference, evidence = loader(
         spark,
@@ -79,14 +67,7 @@ def observe_model(
             experiment_name,
         )
     manifest = artifact.manifest
-    observation_reader = bind_observation_reader(observation_reader, config, artifact)
-    keys = observation_keys(config, spec)
-    if config.serving_endpoint:
-        observation_reader = partial(
-            read_serving_observation,
-            artifact=artifact,
-            record_keys=serving_record_keys(config, spec),
-        )
+    observation_reader, label_reader, keys = observation_readers(config, artifact, spec)
     version = evidence["model_version"]
     probabilities = len(manifest.classes) if manifest.classification_probabilities else 0
     current, predictions, observed_evidence, observed_at = observation_reader(

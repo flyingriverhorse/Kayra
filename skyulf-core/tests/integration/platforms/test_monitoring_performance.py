@@ -6,7 +6,8 @@ import pandas as pd
 import pytest
 
 from skyulf.integrations.databricks.observability.monitoring import (
-    monitoring_metrics as monitoring_metrics,
+    monitoring_metrics,
+    monitoring_sources,
 )
 
 
@@ -127,9 +128,9 @@ def test_policy_observes_completed_window_with_current_label_cutoff(monkeypatch)
             now,
         )
 
-    monkeypatch.setattr(performance, "read_current_observation", read)
+    monkeypatch.setattr(monitoring_sources, "read_current_observation", read)
     monkeypatch.setattr(
-        performance,
+        monitoring_sources,
         "read_labels",
         lambda *args: (labels, {"label_version": 8, "label_table_id": "labels"}),
     )

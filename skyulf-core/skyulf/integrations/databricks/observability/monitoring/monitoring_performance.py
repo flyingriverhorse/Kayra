@@ -2,24 +2,22 @@
 
 import json
 from datetime import UTC, datetime
-from functools import partial
 from typing import Any
 
 from .....inference.pipeline_scoring import score_pipeline
 from ...shared._contracts import table_name
 from .monitoring_config import MonitorConfig, json_digest, qualified_name
 from .monitoring_metrics import build_performance_report
-from .monitoring_sources import AWAITING_LABELS, read_current_observation, read_labels
+from .monitoring_sources import AWAITING_LABELS, observation_readers
 from .performance.performance_policy import (
     completed_performance_window,
     evaluate_performance,
     selected_performance_window,
     validate_performance_policy,
 )
-from .serving.serving_labels import read_serving_labels, serving_record_keys
+from .serving.serving_labels import read_serving_labels
 from .serving.serving_observation import (
     observation_keys,
-    read_serving_observation,
     serving_identity,
 )
 
@@ -214,24 +212,7 @@ def observe_performance(
         return {"status": "disabled", "reason": "policy_off", "action": "none"}
     start, end = selected_performance_window(now, policy, window_end)
     manifest = artifact.manifest
-    observation_reader, label_reader = read_current_observation, read_labels
-    if config.execution_engine == "spark":
-        from .spark.spark_monitoring_sources import (  # noqa: PLC0415
-            read_spark_labels,
-            read_spark_observation,
-        )
-
-        observation_reader, label_reader = read_spark_observation, read_spark_labels
-    from ...feature_store.monitoring import bind_observation_reader  # noqa: PLC0415
-
-    observation_reader = bind_observation_reader(observation_reader, config, artifact)
-    keys = observation_keys(config, spec)
-    if config.serving_endpoint:
-        observation_reader = partial(
-            read_serving_observation,
-            artifact=artifact,
-            record_keys=serving_record_keys(config, spec),
-        )
+    observation_reader, label_reader, keys = observation_readers(config, artifact, spec)
     _, predictions, evidence, _ = observation_reader(
         spark,
         config,

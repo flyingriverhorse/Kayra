@@ -3,17 +3,50 @@
 import importlib
 import json
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any
 
 import pandas as pd
 
 from ...data.delta_io.delta import MAINTENANCE_OPERATIONS, history, table_identity
+from ...feature_store.monitoring import bind_observation_reader
 from ...scoring.incremental.incremental_batch import bounded_frame
 from ...shared._contracts import column_name
 from .monitoring_config import MonitorConfig
 
 # Performance state while the configured label table does not exist yet.
 AWAITING_LABELS = "awaiting_labels"
+
+
+def observation_readers(
+    config: MonitorConfig, artifact: Any, spec: Any
+) -> tuple[Any, Any, tuple[str, ...]]:
+    """Select readers and join keys for drift and performance before reading a window."""
+    # The serving and Spark adapters import the snapshot helpers in this module.
+    from .serving.serving_labels import serving_record_keys  # noqa: PLC0415
+    from .serving.serving_observation import (  # noqa: PLC0415
+        observation_keys,
+        read_serving_observation,
+    )
+
+    reader, labels = read_current_observation, read_labels
+    if config.execution_engine == "spark":
+        from .spark.spark_monitoring_sources import (  # noqa: PLC0415
+            read_spark_labels,
+            read_spark_observation,
+        )
+
+        reader, labels = read_spark_observation, read_spark_labels
+
+    reader = bind_observation_reader(reader, config, artifact)
+    keys = observation_keys(config, spec)
+    if config.serving_endpoint:
+        reader = partial(
+            read_serving_observation,
+            artifact=artifact,
+            record_keys=serving_record_keys(config, spec),
+        )
+    return reader, labels, keys
 
 
 def observation_window(
