@@ -261,6 +261,11 @@ def optimize_thresholds(
 ) -> dict[Any, float]:
     """Search for per-class decision thresholds that maximize ``metric``.
 
+    The binary grid selects the highest scoring cutoff closest to 0.5.
+    If two winning cutoffs have exactly the same distance, the earlier
+    (lower) cutoff wins. A single observed class or all-NaN scores leave
+    the cutoff at 0.5.
+
     Args:
         y_true: 1D array-like of true labels.
         y_proba: Array-like of shape (n_samples, n_classes), predicted

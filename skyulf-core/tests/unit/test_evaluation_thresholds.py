@@ -280,6 +280,18 @@ def test_optimize_thresholds_ties_break_toward_the_default_cut():
     assert thresholds == {0: 0.5, 1: 0.5}
 
 
+def test_binary_plateau_away_from_default_uses_nearest_winner():
+    """Keep the closest winning cutoff even when 0.5 would miss a positive sample."""
+    y = ["no", "yes", "yes"]
+    proba = [[0.95, 0.05], [0.65, 0.35], [0.4, 0.6]]
+    thresholds = optimize_thresholds(
+        y, proba, metric=lambda actual, pred: np.mean(actual == pred), grid_points=9
+    )
+    # 0.1, 0.2 and 0.3 all classify the validation rows perfectly.
+    assert thresholds["yes"] == pytest.approx(0.3)
+    assert apply_thresholds([[0.8, 0.2]], thresholds, classes=["no", "yes"]).tolist() == ["no"]
+
+
 def test_optimize_thresholds_nan_scores_fall_back_to_default():
     """A caller-supplied metric returning NaN must not poison the search: every
     candidate is skipped and the default 0.5 threshold stands.
