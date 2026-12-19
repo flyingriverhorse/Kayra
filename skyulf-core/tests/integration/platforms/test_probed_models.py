@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -12,6 +13,7 @@ from skyulf.data.dataset import SplitDataset
 from skyulf.inference._partition_models import CONTRACTS
 from skyulf.inference.fitted_pipeline import load_pipeline, predict_pipeline, save_pipeline
 from skyulf.inference.partition_safety import require_partition_safe_pipeline
+from skyulf.inference.probed_models import require_probed_model
 from skyulf.integrations.databricks.training.shared.preprocessing_checks import seal_partition_probe
 from skyulf.pipeline import SkyulfPipeline
 
@@ -33,6 +35,22 @@ def _artifact(
     path = tmp_path / "model"
     save_pipeline(pipeline, path)
     return load_pipeline(path), frame.iloc[48:], path
+
+
+def test_model_probe_verified_once_per_admission(tmp_path):
+    """Reuse the verified model identity only within the current admission."""
+    artifact, holdout, path = _artifact(tmp_path)
+    sealed = _seal(artifact, holdout, path, enabled=True)
+    with patch(
+        "skyulf.inference.partition_safety.require_probed_model", wraps=require_probed_model
+    ) as verify:
+        evidence = require_partition_safe_pipeline(sealed)
+        verify.assert_called_once_with(sealed)
+        assert any(step.action == "model_probed" for step in evidence.steps)
+        sealed.pipeline.model_estimator.model._baseline_prediction += 1
+        with pytest.raises(UnsupportedExecutionError, match="disagrees with fitted state"):
+            require_partition_safe_pipeline(sealed)
+        assert verify.call_count == 2
 
 
 def test_source_free_model_seals_and_reloads(tmp_path):
