@@ -165,8 +165,11 @@ def _log_observation(
     """Keep monitoring metrics in their own run rather than changing training evaluation."""
     existing = _finished_observation(row["report_id"], tracking_uri, experiment_name)
     if existing is not None:
-        _record_monitoring_run_link(row, evidence, existing, tracking_uri)
-        return existing
+        run_id, experiment_id = existing
+        _record_monitoring_run_link(
+            row, evidence, run_id, tracking_uri, experiment_id=experiment_id
+        )
+        return run_id
     tracking = TrackingConfig(
         enabled=experiment_name is not None,
         tracking_uri=tracking_uri,
@@ -197,14 +200,20 @@ def _log_observation(
 
 
 def _record_monitoring_run_link(
-    row: dict, evidence: dict, run_id: str | None, tracking_uri: str | None
+    row: dict,
+    evidence: dict,
+    run_id: str | None,
+    tracking_uri: str | None,
+    *,
+    experiment_id: str | None = None,
 ) -> None:
     """Persist only exact experiment identity; unavailable links do not invalidate metrics."""
     if run_id is None:
         return
     try:
-        info = make_tracking_client(tracking_uri).get_run(run_id).info
-        evidence["monitoring_experiment_id"] = str(info.experiment_id)
+        if experiment_id is None:
+            experiment_id = make_tracking_client(tracking_uri).get_run(run_id).info.experiment_id
+        evidence["monitoring_experiment_id"] = str(experiment_id)
         evidence["monitoring_link_status"] = "recorded"
     except Exception as exc:  # noqa: BLE001 - optional navigation evidence is best effort
         evidence["monitoring_link_status"] = f"unavailable:{type(exc).__name__}"
@@ -213,8 +222,8 @@ def _record_monitoring_run_link(
 
 def _finished_observation(
     report_id: str, tracking_uri: str | None, experiment_name: str | None
-) -> str | None:
-    """Reuse completed evidence on serialized job retries, including after a Delta write failure."""
+) -> tuple[str, str] | None:
+    """Reuse a completed run and the exact experiment to which the retry search is scoped."""
     if experiment_name is None:
         return None
     client = make_tracking_client(tracking_uri)
@@ -226,7 +235,7 @@ def _finished_observation(
         filter_string=f"tags.`skyulf.monitoring.report` = '{report_id}' AND attributes.status = 'FINISHED'",
         max_results=1,
     )
-    return runs[0].info.run_id if runs else None
+    return (runs[0].info.run_id, experiment.experiment_id) if runs else None
 
 
 def run_monitoring(

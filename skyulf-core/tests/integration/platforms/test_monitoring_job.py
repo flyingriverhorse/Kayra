@@ -79,9 +79,10 @@ def test_disabled_models_remain_enrolled_without_observation(monkeypatch):
     assert result["disabled"] == 1
 
 
-def test_completed_report_reuses_mlflow_run(tmp_path):
+def test_completed_report_reuses_mlflow_run(tmp_path, monkeypatch):
     """A retry after a persistence failure must not create a second finished evidence run."""
     mlflow = pytest.importorskip("mlflow")
+    from skyulf.integrations.databricks.observability.monitoring import monitoring
     from skyulf.integrations.databricks.observability.monitoring.monitoring import _log_observation
     from skyulf.integrations.databricks.observability.monitoring.monitoring_config import (
         MonitorConfig,
@@ -101,7 +102,13 @@ def test_completed_report_reuses_mlflow_run(tmp_path):
     report = {"status": "healthy", "metrics": []}
     row = {"report_id": "abcdef123456", "model_version": "1"}
     first = _log_observation(config, row, report, {}, uri, "monitor")
+    original = row.pop("evidence_json")
+    retry = Mock(wraps=client)
+    monkeypatch.setattr(monitoring, "make_tracking_client", lambda uri: retry)
     second = _log_observation(config, row, report, {}, uri, "monitor")
+    retry.search_runs.assert_called_once()
+    retry.get_run.assert_not_called()
+    assert row["evidence_json"] == original
     assert first == second
     assert len(client.search_runs([experiment])) == 1
     evidence = json.loads(row["evidence_json"])
