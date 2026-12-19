@@ -5,9 +5,11 @@ import json
 import math
 import re
 from collections.abc import Collection
-from datetime import UTC, datetime
+from datetime import datetime
 from itertools import pairwise
 from typing import Any
+
+from ....data.training.training_dates import instant_from_microseconds
 
 REQUEST_KEY = "databricks_request_id"
 ROW_KEY = "request_row_index"
@@ -318,13 +320,10 @@ def _summary(
         ),
         fn.avg("execution_duration_ms").alias("latency_mean_ms"),
         fn.max("execution_duration_ms").alias("latency_max_ms"),
-        fn.max("request_time").alias("observed_at"),
+        # Collect the instant before PySpark converts timestamps to driver-local time.
+        fn.unix_micros(fn.max("request_time")).alias("observed_us"),
     ).first()
-    observed = total.observed_at
-    if observed is not None:
-        observed = (
-            observed.replace(tzinfo=UTC) if observed.tzinfo is None else observed.astimezone(UTC)
-        )
+    observed = instant_from_microseconds(total.observed_us)
     success_count = int(total.successes or 0)
     request_count = int(total.requests)
     return {
