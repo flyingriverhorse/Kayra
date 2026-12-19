@@ -36,10 +36,14 @@ def load_monitoring_reference(
     *,
     tracking_uri: str | None,
     registry_uri: str | None,
+    include_model_metadata: bool = True,
 ) -> tuple[Any, Any, Any, dict]:
     """Resolve once, replay the saved split and verify exact training/holdout membership."""
     artifact, spec, filters, evidence = load_monitoring_artifact(
-        config, tracking_uri=tracking_uri, registry_uri=registry_uri
+        config,
+        tracking_uri=tracking_uri,
+        registry_uri=registry_uri,
+        include_model_metadata=include_model_metadata,
     )
     if spec.source_snapshot_json is None:
         raise ValueError(f"Model {config.model_name}: {RETRAIN_MESSAGE}")

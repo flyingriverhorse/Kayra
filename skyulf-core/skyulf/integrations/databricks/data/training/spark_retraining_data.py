@@ -416,6 +416,7 @@ def assess_spark_training_data(spark: Any, monitor: Any, workflow: dict, now: da
         monitor,
         tracking_uri=workflow.get("tracking_uri", "databricks"),
         registry_uri=workflow.get("registry_uri", "databricks-uc"),
+        include_model_metadata=False,
     )
     engine = workflow["engine"]
     if engine != artifact.manifest.fitted_engine:

@@ -1,12 +1,14 @@
 """Monitoring references come only from the training rows saved in the model's run."""
 
 import json
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pandas as pd
 import pytest
 
+from skyulf.integrations.databricks.data.training.retraining_data import assess_training_data
 from skyulf.integrations.databricks.observability.monitoring import monitoring_reference
 from skyulf.integrations.databricks.observability.monitoring.monitoring_source_evidence import (
     source_evidence,
@@ -99,14 +101,14 @@ def saved_rows_model(monkeypatch):
     return SimpleNamespace(source=source, measure=measure, read=read, spec=spec)
 
 
-def test_only_observations_fetch_training_summary(saved_rows_model, monkeypatch):
-    """Activation needs verified rows but should not fetch optional dashboard evidence."""
-    config = _config(model_set_name=None)
+@pytest.fixture
+def registry_client(saved_rows_model, monkeypatch):
+    """Use the real artifact loader so optional MLflow reads remain observable."""
     model = SimpleNamespace(run_id="run-1")
     client = Mock()
     client.get_model_version.return_value = model
     client.list_artifacts.return_value = []
-    resolved = SimpleNamespace(name=config.model_name, version="1")
+    resolved = SimpleNamespace(name=_config().model_name, version="1")
     artifact = SimpleNamespace(
         manifest=SimpleNamespace(
             fitted_engine="pandas", pipeline_sha256="a" * 64, project_source_sha256=None
@@ -129,6 +131,33 @@ def test_only_observations_fetch_training_summary(saved_rows_model, monkeypatch)
         monitoring_reference, "phase_training_spec", Mock(return_value=saved_rows_model.spec)
     )
 
+    return client
+
+
+@pytest.mark.parametrize("engine", ["local", "spark"])
+def test_freshness_checks_training_evidence_without_loading_dashboard_metadata(
+    saved_rows_model, registry_client, monkeypatch, engine
+):
+    """Both freshness paths must reject the malformed receipt without extra MLflow reads."""
+    config = _config(model_set_name=None, execution_engine=engine, max_rows=100, max_bytes=10000)
+    monkeypatch.setattr(monitoring_reference, "read_training_snapshot", saved_rows_model.read)
+    monkeypatch.setattr(
+        monitoring_reference, "split_labeled_snapshot", reference.split_labeled_snapshot
+    )
+    monkeypatch.setattr(
+        reference, "validate_training_evidence", monitoring_reference.validate_training_evidence
+    )
+    with pytest.raises(ValueError, match="training filter evidence has an unsupported version"):
+        assess_training_data(None, config, {"engine": "pandas"}, datetime.now(UTC))
+    saved_rows_model.read.assert_called_once()
+    registry_client.get_run.assert_not_called()
+    registry_client.list_artifacts.assert_not_called()
+
+
+def test_only_observations_fetch_training_summary(saved_rows_model, registry_client):
+    """Activation needs verified rows but should not fetch optional dashboard evidence."""
+    config = _config(model_set_name=None)
+    client = registry_client
     record = reference.prepare_spark_monitoring_reference(None, config)
     saved_rows_model.read.assert_called_once()
     client.get_run.assert_not_called()

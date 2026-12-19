@@ -65,7 +65,12 @@ def load_spark_monitoring_reference(
 
 
 def load_spark_reference_populations(
-    spark: Any, config: MonitorConfig, *, tracking_uri: str | None, registry_uri: str | None
+    spark: Any,
+    config: MonitorConfig,
+    *,
+    tracking_uri: str | None,
+    registry_uri: str | None,
+    include_model_metadata: bool = True,
 ) -> tuple[Any, Any, dict[str, Callable[[], Any]], dict]:
     """Return train/seen/source population readers; each builds its frame only when called.
 
@@ -73,7 +78,12 @@ def load_spark_reference_populations(
     artifact (``source_snapshot_json``), verified by digest and training evidence.
     No table is read or written.
     """
-    loaded = load_monitoring_artifact(config, tracking_uri=tracking_uri, registry_uri=registry_uri)
+    loaded = load_monitoring_artifact(
+        config,
+        tracking_uri=tracking_uri,
+        registry_uri=registry_uri,
+        include_model_metadata=include_model_metadata,
+    )
     readers, evidence = _artifact_reference(spark, config, loaded, tracking_uri, registry_uri)
     return loaded[0], loaded[1], readers, evidence
 
