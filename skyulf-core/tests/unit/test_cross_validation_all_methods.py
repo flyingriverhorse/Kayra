@@ -114,6 +114,23 @@ def test_plain_kfold_warns_once_on_actual_class_loss(labels, side, caplog):
     assert side in messages[0] and "fold 1" in messages[0]
 
 
+def test_imbalanced_classification_replays_legacy_folds_until_stratification_is_requested():
+    """Saved searches without a CV method must keep their seeded validation rows."""
+    from sklearn.model_selection import KFold
+
+    labels = np.repeat(["common", "rare"], [27, 3])
+    X = np.arange(len(labels))
+    legacy = TuningConfig(cv_folds=3, cv_random_state=11)
+    stratified = TuningConfig(cv_type="stratified_k_fold", cv_folds=3, cv_random_state=11)
+    original = KFold(3, shuffle=True, random_state=11)
+    plain = splitters.select_cv_by_type(legacy, "classification")
+    balanced = splitters.select_cv_by_type(stratified, "classification")
+    rows = [test.tolist() for _, test in plain.split(X, labels)]
+    assert rows == [test.tolist() for _, test in original.split(X)]
+    assert [sum(labels[test] == "rare") for test in rows] == [0, 2, 1]
+    assert [sum(labels[test] == "rare") for _, test in balanced.split(X, labels)] == [1, 1, 1]
+
+
 def test_plain_kfold_ignores_discarded_weight_check_for_diagnostics(caplog):
     """Only fitted folds should warn when the preliminary weight check draws different rows."""
     from skyulf.modeling._cv_weights import preflight_weights
