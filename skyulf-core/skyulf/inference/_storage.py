@@ -1,6 +1,7 @@
 """Bounded local artifact reads and portable bundle storage."""
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -27,14 +28,17 @@ def parse_manifest(metadata: str | bytes, kind: str) -> dict[str, Any]:
 
 
 def read_bounded(path: Path, limit: int, bundle_budget: str | None = None) -> bytes:
-    """Read at most one byte beyond the wire budget, rejecting larger payloads."""
+    """Bound allocation by the open file's size and reject growth during the read."""
     with path.open("rb") as stream:
-        payload = stream.read(limit + 1)
-    if len(payload) > limit:
-        if bundle_budget is not None:
-            raise ValueError(f"Bundle {path.name} exceeds {bundle_budget}.")
-        raise ValueError(f"Local artifact {path.name} exceeds the size limit.")
-    return payload
+        size = os.fstat(stream.fileno()).st_size
+        if size <= limit:
+            payload = stream.read(size + 1)
+            if len(payload) != size:
+                raise ValueError(f"Artifact {path.name} changed size during read.")
+            return payload
+    if bundle_budget is not None:
+        raise ValueError(f"Bundle {path.name} exceeds {bundle_budget}.")
+    raise ValueError(f"Local artifact {path.name} exceeds the size limit.")
 
 
 def read_payloads(

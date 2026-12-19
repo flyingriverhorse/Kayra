@@ -77,6 +77,58 @@ def test_local_prediction_restores_feature_state_once(fitted_regression_pipeline
                 )
 
 
+def test_tiny_payload_does_not_allocate_the_model_budget(tmp_path):
+    """Concurrent small reads must scale with the artifact and retain the hard byte cap."""
+    import tracemalloc
+
+    from skyulf.inference._storage import read_bounded
+
+    path = tmp_path / "model.pkl"
+    path.write_bytes(b"tiny")
+    limit = 16 * 1024 * 1024
+    if not tracemalloc.is_tracing():
+        tracemalloc.start()
+        try:
+            assert read_bounded(path, limit) == b"tiny"
+            assert tracemalloc.get_traced_memory()[1] < limit
+        finally:
+            tracemalloc.stop()
+    assert read_bounded(path, 4) == b"tiny"
+    with pytest.raises(ValueError, match="exceeds the size limit"):
+        read_bounded(path, 3)
+
+
+@pytest.mark.parametrize("reported_size", [3, 5])
+def test_payload_resize_during_read_is_rejected(tmp_path, reported_size):
+    """A writer growing or truncating an open file must not yield a partial artifact."""
+    from types import SimpleNamespace
+
+    from skyulf.inference import _storage
+
+    path = tmp_path / "model.pkl"
+    path.write_bytes(b"tiny")
+    with (
+        patch.object(_storage.os, "fstat", return_value=SimpleNamespace(st_size=reported_size)),
+        pytest.raises(ValueError, match="changed size"),
+    ):
+        _storage.read_bounded(path, 8)
+
+
+def test_precomputed_features_are_checked_once_per_prediction(
+    fitted_regression_pipeline, raw_frame
+):
+    """Precomputed features already match both schemas and need only one frame scan."""
+    from skyulf.inference import bundle as bundles
+
+    pipeline = fitted_regression_pipeline
+    bundle = build_bundle(pipeline, input_stage="features", feature_order=("x", "z"))
+    features = pipeline.feature_engineer.transform(raw_frame)
+    with patch.object(bundles, "_validate_frame", wraps=bundles._validate_frame) as validate:
+        result = predict_local(features, bundle)
+        validate.assert_called_once()
+    np.testing.assert_allclose(result.prediction, [280.0, 158.0])
+
+
 def test_bundle_reuses_manifest_within_each_disk_operation(fitted_regression_pipeline, tmp_path):
     """Reuse the checked bytes on save and the schema already parsed on load."""
     from skyulf.inference import bundle as bundles

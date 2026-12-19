@@ -275,7 +275,7 @@ def predict_local(
     features = frame
     if bundle.input_stage == "raw":
         features = engineer.transform(frame, preserve_rows=True)
-    _validate_frame(features, manifest.feature_schema, "model features")
+        _validate_frame(features, manifest.feature_schema, "model features")
     index = frame.index if isinstance(frame, pd.DataFrame) else pd.RangeIndex(len(frame))
     if len(frame) == 0:
         return pd.DataFrame(
