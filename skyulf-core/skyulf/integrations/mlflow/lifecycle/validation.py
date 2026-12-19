@@ -56,7 +56,6 @@ _MINIMIZE = {
     "heldout_wape",
     "heldout_log_loss",
 }
-_MAXIMIZE = (_REGRESSION | _CLASSIFICATION) - _MINIMIZE
 
 
 @dataclass(frozen=True, slots=True)

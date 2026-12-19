@@ -51,7 +51,6 @@ MIN_ROWS = 16
 GUIDE = (
     "https://kayra.skyulf.com/manual/user_guide/databricks_spark_scoring.html#when-the-probe-fails"
 )
-_OTHER_ROWS = ("group", "window", "global")
 _RETRAIN = "retrain the model so training probes it again"
 _ROW_LOCAL_HINT = "Compute batch statistics in learn() and read them from state in apply()."
 _HINTS = {
