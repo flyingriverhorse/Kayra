@@ -170,6 +170,8 @@ class StatefulTransformer:
     exposing matching ``fit``/``apply`` methods, works without subclassing.
     """
 
+    _start_memory_trace = True
+
     def __init__(
         self,
         calculator: CalculatorProtocol,
@@ -210,12 +212,12 @@ class StatefulTransformer:
         still reports what it cost. ``tracemalloc`` is borrowed, not owned: if
         the caller is already tracing, only the peak growth since entry can be
         attributed to this step and tracing is left running; otherwise it is
-        started here and stopped again on exit.
+        started here and stopped again on exit unless a fold discards profiling.
         """
         validate_weighted_transformer(dataset, self.calculator, self.applier)
         self.rows_in, _ = get_data_stats(dataset)
-        tracing_was_active = tracemalloc.is_tracing()
-        if not tracing_was_active:
+        owns_trace = self._start_memory_trace and not tracemalloc.is_tracing()
+        if owns_trace:
             tracemalloc.start()
             tracemalloc.reset_peak()
         peak_baseline = tracemalloc.get_traced_memory()[1] if tracemalloc.is_tracing() else 0
@@ -233,7 +235,7 @@ class StatefulTransformer:
             if tracemalloc.is_tracing():
                 _, peak = tracemalloc.get_traced_memory()
                 self.peak_memory_bytes = max(0, peak - peak_baseline)
-            if not tracing_was_active and tracemalloc.is_tracing():
+            if owns_trace and tracemalloc.is_tracing():
                 tracemalloc.stop()
 
     def _fit_and_apply_training_data(

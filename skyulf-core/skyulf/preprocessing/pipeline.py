@@ -114,6 +114,8 @@ class FeatureEngineer:
         "RowFilterFunction",
     }
 
+    _start_memory_trace = True
+
     def __init__(
         self,
         steps_config: Sequence[PreprocessingStepConfig | dict[str, Any]],
@@ -566,6 +568,7 @@ class FeatureEngineer:
                 current_data, params, sample_weight
             )
         else:
+            transformer._start_memory_trace = self._start_memory_trace
             current_data = transformer.fit_transform(current_data, params)
         transformer.train_sample_weight_ = sample_weight
         fitted_params = transformer.params

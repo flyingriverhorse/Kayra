@@ -9,6 +9,7 @@ caller already transformed the data before splitting.
 """
 
 from typing import Any
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pandas as pd
@@ -22,7 +23,8 @@ from skyulf.modeling.classification import (
 )
 from skyulf.modeling.cross_validation import perform_cross_validation
 from skyulf.modeling.fold_preprocessing import FoldPreprocessor
-from skyulf.preprocessing.fold_adapter import FeatureEngineerFoldAdapter
+from skyulf.preprocessing.fold_adapter import FeatureEngineerFoldAdapter, MergedBranchFoldAdapter
+from skyulf.preprocessing.pipeline import FeatureEngineer
 
 
 def _make_classification_xy(n: int = 120, seed: int = 0) -> tuple[pd.DataFrame, pd.Series]:
@@ -49,6 +51,31 @@ class RecordingPreprocessor:
     def transform(self, X: Any, y: Any) -> tuple[Any, Any]:
         self.transform_rows.append(list(X.index))
         return X, y
+
+
+def test_fold_adapters_leave_memory_profiling_to_the_reporting_pipeline() -> None:
+    """Fold fits discard telemetry, but direct fits must still measure the canvas peak."""
+    X, y = _make_classification_xy()
+    steps = [{"name": "scale", "transformer": "StandardScaler", "params": {"columns": list(X)}}]
+    trace = Mock()
+    trace.is_tracing.return_value = False
+    with patch("skyulf.preprocessing.base.tracemalloc", trace):
+        for adapter in (
+            FeatureEngineerFoldAdapter(steps, "target"),
+            MergedBranchFoldAdapter([steps, steps], "last_wins", "target"),
+        ):
+            transformed, target = adapter.fit_transform(X, y)
+            pd.testing.assert_series_equal(target, y)
+            assert transformed.index.equals(X.index)
+        trace.start.assert_not_called()
+        trace.stop.assert_not_called()
+
+        trace.start.side_effect = lambda: setattr(trace.is_tracing, "return_value", True)
+        trace.get_traced_memory.side_effect = [(0, 20), (10, 70)]
+        _, metrics = FeatureEngineer(steps).fit_transform((X, y))
+        trace.start.assert_called_once_with()
+        trace.stop.assert_called_once_with()
+        assert metrics["peak_memory_bytes"] == 50
 
 
 def test_recording_preprocessor_satisfies_protocol() -> None:
