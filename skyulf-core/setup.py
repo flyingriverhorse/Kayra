@@ -8,8 +8,24 @@ cannot see) and bump it in step with the root ``pyproject.toml``.
 """
 
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from setuptools import find_packages, setup
+from setuptools.command.bdist_wheel import bdist_wheel
+
+
+class _IsolatedWheel(bdist_wheel):
+    """Keep retired modules in previous build directories out of new wheels."""
+
+    def run(self) -> None:
+        """Use fresh directories for both package compilation and wheel staging."""
+        with TemporaryDirectory() as work:
+            build = self.reinitialize_command("build", reinit_subcommands=True)
+            build.build_base = str(Path(work) / "build")
+            self.bdist_dir = str(Path(work) / "wheel")
+            self.skip_build = False
+            super().run()
+
 
 this_directory = Path(__file__).parent
 long_description = (this_directory / "README.md").read_text(encoding="utf-8")
@@ -17,6 +33,7 @@ long_description = (this_directory / "README.md").read_text(encoding="utf-8")
 setup(
     name="skyulf-core",
     version="0.9.8",
+    cmdclass={"bdist_wheel": _IsolatedWheel},
     description="The core machine learning library for Skyulf.",
     long_description=long_description,
     long_description_content_type="text/markdown",
