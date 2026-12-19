@@ -14,6 +14,23 @@ OUTPUT_TYPES = {
     "string": ("string", "STRING"),
     "bool": ("boolean", "BOOLEAN"),
 }
+_SCHEMA_ERROR = "Prediction output schema must match the Delta target exactly."
+
+
+def stamp_identity(
+    output: Any, functions: Any, run_id: str, model_name: str | None, model_version: str | None
+) -> Any:
+    """Stamp the concrete run and model identity before checking the target schema."""
+    output = output.withColumn("run_id", functions.lit(run_id))
+    output = output.withColumn("model_name", functions.lit(model_name))
+    return output.withColumn("model_version", functions.lit(model_version))
+
+
+def align_prediction_output(output: Any, target: Any, *, error: str = _SCHEMA_ERROR) -> Any:
+    """Check names and Spark types before projecting into Delta target order."""
+    if {f.name: f.dataType for f in output.schema} != {f.name: f.dataType for f in target.schema}:
+        raise ValueError(error)
+    return output.select(*target.columns)
 
 
 def scoring_target(config: dict[str, Any]) -> str:

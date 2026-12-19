@@ -4,12 +4,17 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import Mock, call
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from skyulf.core.execution import ExecutionOptions
+from skyulf.integrations.databricks.scoring import publish
+from skyulf.integrations.databricks.scoring.batch import batch
 from skyulf.integrations.databricks.scoring.batch.batch import BatchSpec, run_batch
+from skyulf.integrations.databricks.scoring.incremental import incremental_batch
+from skyulf.integrations.databricks.scoring.shared import prediction_output
 
 
 @pytest.fixture
@@ -138,3 +143,52 @@ def test_local_publication_mode_is_distinct_from_spark_inference(spec) -> None:
             bundle=cast(Any, object()),
             options=ExecutionOptions("spark"),
         )
+
+
+@pytest.mark.parametrize("path", ["batch", "local", "incremental"])
+def test_prediction_identity_precedes_target_alignment(spec, path):
+    """Attach the exact run identity before ordering columns and counting local rows."""
+    events = Mock()
+    output = events.output
+    output.withColumn.return_value = output
+    output.select.return_value.count.return_value = 1
+    output.schema = [
+        SimpleNamespace(name=name, dataType="string")
+        for name in ("id", "run_id", "model_name", "model_version")
+    ]
+    target = SimpleNamespace(
+        schema=output.schema[::-1], columns=["model_version", "model_name", "run_id", "id"]
+    )
+    events.table.return_value = target
+    functions = SimpleNamespace(lit=lambda value: value)
+    expected = [
+        call.output.withColumn("run_id", spec.run_id),
+        call.output.withColumn("model_name", spec.model_name),
+        call.output.withColumn("model_version", spec.model_version),
+    ]
+    if path == "batch":
+        result = batch._complete_batch_output(events, output, spec, functions)
+        expected.append(call.table(spec.output_table))
+    elif path == "local":
+        result = publish._complete_local_output(output, target, spec, functions, 1)
+    else:
+        config = Mock(model=SimpleNamespace(name=spec.model_name, version=spec.model_version))
+        result = incremental_batch._complete_incremental_output(
+            output, target, config, spec.run_id, functions, cast(Any, [1])
+        )
+    expected.append(call.output.select(*target.columns))
+    if path != "batch":
+        expected.append(call.output.select().count())
+    assert result is output.select.return_value
+    assert events.mock_calls == expected
+
+
+def test_output_alignment_rejects_type_mismatch_before_selection():
+    """Equal column names must not let a changed Spark type through to a Delta write."""
+    output = Mock(schema=[SimpleNamespace(name="id", dataType="long")])
+    target = Mock(schema=[SimpleNamespace(name="id", dataType="string")])
+    with pytest.raises(
+        ValueError, match="Prediction output schema must match the Delta target exactly"
+    ):
+        prediction_output.align_prediction_output(output, target)
+    output.select.assert_not_called()

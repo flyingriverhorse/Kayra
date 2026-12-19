@@ -44,6 +44,7 @@ from ..batch.spark_scoring import (
     validate_prepared_spark,
 )
 from ..publish import check_target
+from ..shared.prediction_output import align_prediction_output, stamp_identity
 from ..workflow import PreparedWorkflow, WorkflowConfig
 from .history import history_receipt, incremental_history
 from .initial_scoring import (
@@ -716,17 +717,8 @@ def _complete_incremental_output(
     frame: pd.DataFrame | DistributedRows,
 ) -> Any:
     """Attach model identity and validate final prediction schema and row membership."""
-    for name, value in (
-        ("run_id", digest),
-        ("model_name", config.model.name),
-        ("model_version", config.model.version),
-    ):
-        output = output.withColumn(name, functions.lit(value))
-    if {field.name: field.dataType for field in output.schema} != {
-        field.name: field.dataType for field in target.schema
-    }:
-        raise ValueError("Prediction output schema must match the Delta target exactly.")
-    output = output.select(*target.columns)
+    output = stamp_identity(output, functions, digest, config.model.name, config.model.version)
+    output = align_prediction_output(output, target)
     if output.count() != len(frame):
         raise ValueError("Prediction keys do not match source rows.")
     return output

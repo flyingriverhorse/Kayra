@@ -12,6 +12,7 @@ from .....inference.spark import predict_spark
 from ...data.admission import PublishAdmission, validate_admission
 from ...data.delta_io.delta import history, publish_replace_period, table_identity
 from ...shared._contracts import PREDICTION_METADATA_COLUMNS, BatchResult, BatchSpec, table_name
+from ..shared.prediction_output import align_prediction_output, stamp_identity
 
 __all__ = ["BatchResult", "BatchSpec", "run_batch"]
 
@@ -159,14 +160,9 @@ def _persist_batch_output(output: Any) -> tuple[Any, bool]:
 
 def _complete_batch_output(spark: Any, output: Any, spec: BatchSpec, functions: Any) -> Any:
     """Attach concrete model metadata and check the precreated Delta schema."""
-    for name, value in (
-        ("run_id", spec.run_id),
-        ("model_name", spec.model_name),
-        ("model_version", spec.model_version),
-    ):
-        output = output.withColumn(name, functions.lit(value))
-    target = spark.table(spec.output_table)
-    if {f.name: f.dataType for f in output.schema} != {f.name: f.dataType for f in target.schema}:
-        raise ValueError("Output schema must match the precreated Delta target exactly.")
-    output = output.select(*target.columns)
-    return output
+    output = stamp_identity(output, functions, spec.run_id, spec.model_name, spec.model_version)
+    return align_prediction_output(
+        output,
+        spark.table(spec.output_table),
+        error="Output schema must match the precreated Delta target exactly.",
+    )

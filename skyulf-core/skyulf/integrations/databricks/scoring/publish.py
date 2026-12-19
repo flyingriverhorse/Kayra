@@ -13,6 +13,7 @@ from ..data.delta_io.delta import history, publish_replace_period, table_identit
 from ..shared._contracts import PREDICTION_METADATA_COLUMNS, BatchResult, BatchSpec
 from .batch.frame_batch import SourceSpec, score_source
 from .incremental.history import bind_period_history, prediction_history
+from .shared.prediction_output import align_prediction_output, stamp_identity
 from .workflow import PreparedWorkflow, WorkflowConfig
 
 _OUTPUT_TYPES = {"float64": "double", "int64": "long", "string": "string", "bool": "boolean"}
@@ -224,17 +225,8 @@ def _complete_local_output(
     output: Any, target: Any, spec: BatchSpec, functions: Any, count: int
 ) -> Any:
     """Attach prediction identity and verify final output schema and membership."""
-    for name, value in (
-        ("run_id", spec.run_id),
-        ("model_name", spec.model_name),
-        ("model_version", spec.model_version),
-    ):
-        output = output.withColumn(name, functions.lit(value))
-    if {field.name: field.dataType for field in output.schema} != {
-        field.name: field.dataType for field in target.schema
-    }:
-        raise ValueError("Prediction output schema must match the Delta target exactly.")
-    output = output.select(*target.columns)
+    output = stamp_identity(output, functions, spec.run_id, spec.model_name, spec.model_version)
+    output = align_prediction_output(output, target)
     if output.count() != count:
         raise ValueError("Prediction keys do not match the pinned source rows.")
     return output
