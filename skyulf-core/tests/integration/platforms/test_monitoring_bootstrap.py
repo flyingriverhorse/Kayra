@@ -281,7 +281,7 @@ def test_protocol_change_requires_a_compatible_winner(monkeypatch, defect):
     monkeypatch.setattr(error, "getCondition", lambda: "DELTA_PROTOCOL_CHANGED", raising=False)
     spark = _create_race(monkeypatch, error, defect=defect)
     sleep = Mock()
-    monkeypatch.setattr(store.time, "sleep", sleep)
+    monkeypatch.setattr(store, "time", SimpleNamespace(sleep=sleep))
     with pytest.raises(RuntimeError if defect == "absent" else ValueError) as caught:
         ensure(spark)
     if defect == "absent":
@@ -300,7 +300,7 @@ def test_protocol_change_waits_for_winner_to_appear_in_catalog(monkeypatch):
     name = "ops.monitoring.model_inventory"
     winner = existing_store().objects[name]
     sleep = Mock(side_effect=lambda delay: spark.objects.update({name: winner}))
-    monkeypatch.setattr(store.time, "sleep", sleep)
+    monkeypatch.setattr(store, "time", SimpleNamespace(sleep=sleep))
     assert ensure(spark) == "ops.monitoring"
     sleep.assert_called_once()
     assert len(mutations(spark)) == 2
