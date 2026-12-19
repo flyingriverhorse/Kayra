@@ -296,16 +296,14 @@ def test_feature_source_rejects_override_and_lookup_schema_drift(columns, dtypes
 
 def test_feature_table_identity_stays_stable_while_reading_version(monkeypatch):
     """A replacement between Delta identity and history reads cannot inherit old evidence."""
-    from skyulf.integrations.databricks.feature_store import scoring
+    from skyulf.integrations.databricks.feature_store import snapshots
 
-    monkeypatch.setattr(
-        scoring.snapshots, "table_identity", Mock(side_effect=["feature-id", "replaced"])
-    )
+    monkeypatch.setattr(snapshots, "table_identity", Mock(side_effect=["feature-id", "replaced"]))
     history = Mock()
     history.orderBy.return_value.select.return_value.first.return_value = {"version": 7}
-    monkeypatch.setattr(scoring.snapshots, "history", lambda *args: history)
+    monkeypatch.setattr(snapshots, "history", lambda *args: history)
     with pytest.raises(ValueError, match="identity changed"):
-        scoring._current_feature_table(None, "catalog.schema.features")
+        snapshots.snapshot_table(None, "catalog.schema.features")
 
 
 def test_feature_snapshot_rechecked_after_waiting_for_admission(recovery_case, monkeypatch):

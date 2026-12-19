@@ -1,6 +1,5 @@
 """Pinned multi-target training across independent Databricks notebook tasks."""
 
-import hashlib
 import json
 from contextlib import suppress
 from dataclasses import asdict, replace
@@ -18,6 +17,7 @@ from ...observability.charts.evaluation_chart_data import branch_chart_settings,
 from ...observability.monitoring.monitoring_registration import monitoring_destination
 from ...training.branches import (
     BranchTrainingResult,
+    branch_plan_digest,
     branch_training_payload,
     log_progress,
     prepare_training_branches,
@@ -39,15 +39,7 @@ def _training_request(spark: Any, configs: dict, settings: dict | None, base: di
         settings, champions = pin_model_set_baseline(settings, configs, project_endpoints(base))
     branches = prepare_training_branches(spark, configs, champion_versions=champions)
     plan = branch_training_payload(branches)
-    digest = hashlib.sha256(
-        json.dumps(
-            plan,
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=False,
-        ).encode()
-    ).hexdigest()
-    return {"branch_plan": plan, "plan_sha256": digest, "settings": settings}
+    return {"branch_plan": plan, "plan_sha256": branch_plan_digest(plan), "settings": settings}
 
 
 def _freeze_branch_charts(request: dict, configs: dict) -> None:

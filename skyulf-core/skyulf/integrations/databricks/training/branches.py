@@ -342,6 +342,12 @@ def branch_training_payload(branches: tuple[TrainingBranch, ...]) -> dict[str, A
     return json.loads(json.dumps(payload, allow_nan=False, sort_keys=True))
 
 
+def branch_plan_digest(plan: dict[str, Any]) -> str:
+    """Keep the original unescaped UTF-8 plan identity across training and packaging."""
+    data = json.dumps(plan, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
 def _exact_fields(value: Any, expected: set[str], label: str) -> None:
     """Reject missing and unknown saved fields rather than silently changing a replay."""
     if not isinstance(value, dict) or set(value) != expected:
@@ -501,9 +507,7 @@ def train_branches(
     checked = _validated_branches(branches)
     _validate_run_endpoints(checked, tracking_uri, registry_uri)
     plan = branch_training_payload(checked)
-    digest = hashlib.sha256(
-        json.dumps(plan, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    ).hexdigest()
+    digest = branch_plan_digest(plan)
     paths = _artifact_paths(artifact_path, checked)
     tracking = TrackingConfig(
         enabled=True,

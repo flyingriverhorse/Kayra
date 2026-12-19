@@ -227,15 +227,6 @@ class SklearnCalculator(BaseModelCalculator):
             )
         return valid_params
 
-    def _compute_sample_weight_for_fit(self, model: Any, class_weight: Any, y_np: Any) -> Any:
-        """Translate a `class_weight` value into a per-sample weight array.
-
-        For models with no native `class_weight` support, raising a clear error
-        instead of silently no-op'ing if the model's `.fit()` doesn't accept
-        `sample_weight` either.
-        """
-        return sample_weight_for_fit(model, class_weight, y_np)
-
 
 class SklearnApplier(BaseModelApplier):
     """Base applier for Scikit-Learn models."""

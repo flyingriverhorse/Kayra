@@ -1,6 +1,5 @@
 """Connect explicit project model sets to frozen packages and serialized Bundle jobs."""
 
-import hashlib
 import html
 import json
 import tempfile
@@ -63,7 +62,12 @@ from ..scoring.incremental.incremental_batch import (
     validate_source_change_policy,
 )
 from ..shared._contracts import input_budget_bytes
-from ..training.branches import BranchTrainingResult, TrainingBranch, branch_training_payload
+from ..training.branches import (
+    BranchTrainingResult,
+    TrainingBranch,
+    branch_plan_digest,
+    branch_training_payload,
+)
 from ..training.tuning.search import base_model_config
 from .model_set_output import publication_policy, publication_views
 
@@ -304,18 +308,10 @@ def _verify_training_plan(
 ) -> None:
     """Bind every source, model and recipe in the packaging request to the saved plan."""
     payload = branch_training_payload(branches)
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode(
-        "utf-8"
-    )
-    if hashlib.sha256(encoded).hexdigest() != outcome.plan_sha256:
+    if branch_plan_digest(payload) != outcome.plan_sha256:
         raise ValueError("Model set branches differ from the completed training plan.")
     if any(outcome.components[branch.name].model_name != branch.model_name for branch in branches):
         raise ValueError("Model set component names differ from the completed training plan.")
-
-
-def _component_directory(resolved: ResolvedModel, tracking_uri: str, registry_uri: str) -> Path:
-    """Validate and reuse registered artifact bytes without reserializing fitted pipelines."""
-    return _component_payload(resolved, tracking_uri, registry_uri)[0]
 
 
 def _component_payload(
