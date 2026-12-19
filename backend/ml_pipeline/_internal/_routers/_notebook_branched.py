@@ -132,11 +132,6 @@ def build_full_branched(ctx: _FullBranchCtx) -> dict[str, Any]:
     return wrap_notebook(cells)
 
 
-def _metrics_helper_cell() -> dict[str, Any]:
-    """Deprecated alias kept for backwards compatibility; delegates to builders."""
-    return nb.metrics_helper_cell()
-
-
 def _branch_comparison_code(metrics_dict_literal: str) -> str:
     return (
         "import pandas as pd\n"

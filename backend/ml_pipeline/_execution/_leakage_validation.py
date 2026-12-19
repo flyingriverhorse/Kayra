@@ -34,7 +34,6 @@ from typing import Any
 from skyulf.leakage import (
     OnLeakage,
     data_dependent_transformers,
-    is_target_only_encoding,
     leakage_exemption_reason,
     step_learns_from_data,
     train_test_splitters,
@@ -155,33 +154,6 @@ def _has_splitter_on_every_input_path(
     )
     visiting.remove(node_id)
     return protected
-
-
-def _is_target_only_encoding(step_type: str, params: dict, target_column: str | None) -> bool:
-    """True if a Label/Ordinal encoder node is configured to encode *only* the target.
-
-    Encodes the target column (y), with no feature columns. Per ``skyulf-core``'s
-    ``LabelEncoderCalculator``/``OrdinalEncoderCalculator``
-    (see ``_maybe_fit_target``/``_should_encode_target``), the node fits
-    *only* on ``y`` — never touching feature columns — when its ``columns``
-    param is empty/missing, OR when ``columns`` names exactly the target
-    column (users commonly pick the target explicitly from the column
-    picker rather than leaving it blank). Encoding the target this way is
-    not a leakage risk even when it runs before the train/test split: it's
-    a deterministic category-label -> integer mapping (sklearn's
-    ``LabelEncoder``/``OrdinalEncoder`` assign ids from sorted class order,
-    not from any train/test-dependent statistic), and every downstream
-    consumer needs the target already numeric/consistent before a split can
-    even be stratified on it. This is standard practice, not test-set
-    contamination.
-
-    If ``columns`` names the target *plus* other (feature) columns, or
-    names feature columns only, the node also encodes those feature columns
-    by learning a vocabulary from whichever rows it sees — that part
-    remains a genuine leakage risk, so this returns ``False`` and the node
-    is still flagged.
-    """
-    return is_target_only_encoding(step_type, params, target_column)
 
 
 def _build_descendant_map(nodes: list[NodeConfig]) -> dict[str, set[str]]:
@@ -309,14 +281,6 @@ def _supports_unsplit_cv_refit(node: NodeConfig, nodes_by_id: dict[str, NodeConf
             return False
         current = parent
     return False
-
-
-def _exemption_reason(step_type: str, params: dict, target_column: str | None) -> str | None:
-    """Human-readable reason when a data-dependent node type is exempted, else None.
-
-    Exemption comes from its params: a stateless configuration of a stateful node.
-    """
-    return leakage_exemption_reason(step_type, params, target_column=target_column)
 
 
 def _validate_temporal_targets(execution_nodes: list[NodeConfig]) -> None:
@@ -465,7 +429,7 @@ def _inspect_pre_split_nodes(
         if n.node_id not in execution_ids or n.step_type not in data_dependent:
             continue
         target_column = _target_column_for_node(execution_nodes, n.node_id)
-        reason = _exemption_reason(n.step_type, n.params, target_column)
+        reason = leakage_exemption_reason(n.step_type, n.params, target_column=target_column)
         if reason:
             exempted.append({"node_id": n.node_id, "step_type": n.step_type, "reason": reason})
             continue

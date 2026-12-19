@@ -182,9 +182,8 @@ function findTargetColumn(nodes: NodeConfigModel[], relatedIds: ReadonlySet<stri
 
 /**
  * True if a Label/Ordinal encoder node is configured to encode *only* the
- * target column (y), with no feature columns. Mirrors the backend's
- * `_is_target_only_encoding` (see
- * `backend/ml_pipeline/_execution/_leakage_validation.py`) — the node fits
+ * target column (y), with no feature columns. Mirrors `is_target_only_encoding`
+ * in `skyulf-core/skyulf/leakage.py` — the node fits
  * only on `y` (a deterministic category->integer mapping, not a leakage
  * risk before the train/test split) when `columns` is explicitly empty or
  * names exactly the target. Only LabelEncoder treats omitted/null columns
