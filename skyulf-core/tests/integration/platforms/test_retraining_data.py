@@ -53,7 +53,7 @@ def freshness(monkeypatch):
         )
         artifact = SimpleNamespace(
             manifest=SimpleNamespace(fitted_engine=saved["engine"]),
-            pipeline=SimpleNamespace(config={}),
+            pipeline=SimpleNamespace(config=saved["pipeline"]),
         )
         return artifact, spec, train, {"model_version": "1"}
 
@@ -82,6 +82,48 @@ def _assess(state):
     from skyulf.integrations.databricks.data.training.retraining_data import assess_training_data
 
     return assess_training_data(state["spark"], state["monitor"], state["config"], state["now"])
+
+
+def test_baseline_failure_restores_current_builders(freshness, monkeypatch):
+    """A failed comparison must not leave the saved model's custom builders active."""
+    from skyulf.inference.project_code import load_project_module
+    from skyulf.integrations.databricks.data.training import retraining_data
+
+    events = []
+
+    def pipeline(label):
+        """Share observations across two independent project modules."""
+        source = (
+            f"def build_preprocessing(): events.append('{label} preprocessing')\n"
+            f"def build_pre_split_steps(): events.append('{label} split')\n"
+        )
+        monkeypatch.setattr(load_project_module(source), "events", events, raising=False)
+        return {"project_python_source": source}
+
+    step = {"name": "valid", "transformer": "DropMissingRows", "params": {"subset": ["x"]}}
+    freshness["config"].update(pipeline=pipeline("current"), pre_split_steps=[step])
+    freshness["saved_config"] = {**freshness["config"], "pipeline": pipeline("saved")}
+
+    def fail_baseline(spark, monitor, saved, old_train, engine, current, frame):
+        """Mutating the replay copy must leave both the live spec and config untouched."""
+        saved.pre_split_steps[0]["params"]["subset"].append("y")
+        assert current.pre_split_steps[0]["params"]["subset"] == ["x"]
+        current.pre_split_steps[0]["name"] = "changed"
+        raise RuntimeError("baseline failed")
+
+    monkeypatch.setattr(retraining_data, "_baseline_counts", fail_baseline)
+    with pytest.raises(RuntimeError, match="baseline failed"):
+        _assess(freshness)
+    assert step["name"] == "valid"
+    assert step["params"]["subset"] == ["x"]
+    assert events == [
+        "current preprocessing",
+        "current split",
+        "saved preprocessing",
+        "saved split",
+        "current preprocessing",
+        "current split",
+    ]
 
 
 def test_metadata_commit_and_row_order_do_not_make_data_fresh(freshness):

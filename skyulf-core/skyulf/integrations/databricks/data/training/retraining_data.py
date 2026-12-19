@@ -12,7 +12,6 @@ from typing import Any
 
 import pandas as pd
 
-from ...jobs.lifecycle.lifecycle_tasks import phase_training_spec
 from ...lifecycle.workflow import resolve_training_spec
 from ...observability.monitoring.monitoring_config import MonitorConfig
 from ...observability.monitoring.monitoring_reference import load_monitoring_reference
@@ -21,8 +20,8 @@ from ...training.fitting.candidate import (
     eligible_training_snapshot,
     read_live_snapshot,
     read_training_partitions,
+    restore_training_steps,
     split_labeled_snapshot,
-    training_spec_payload,
     validate_pre_split_step,
 )
 from ...training.fitting.pre_split import FIXED_TYPES
@@ -190,6 +189,13 @@ def _replace_source_weights(
     return historical.reset_index().loc[:, saved.columns]
 
 
+def restore_retraining_spec(spec: TrainingSpec, source: str | None) -> TrainingSpec:
+    """Isolate mutable steps before running builders, then revalidate against their registry."""
+    steps = deepcopy(spec.pre_split_steps)
+    restore_training_steps(source)
+    return replace(spec, pre_split_steps=steps)
+
+
 def assess_training_data(spark: Any, monitor: MonitorConfig, workflow: dict, now: datetime) -> dict:
     """Compare actual eligible fit values to the active model without fitting or writing.
 
@@ -220,26 +226,20 @@ def assess_training_data(spark: Any, monitor: MonitorConfig, workflow: dict, now
     current = resolve_training_spec(spark, workflow, now)
     validate_compatible_specs(saved, current)
     # Reference replay may install older custom builders; restore this job's source.
-    current = phase_training_spec(
-        training_spec_payload(current, engine),
-        workflow.get("pipeline", {}).get("project_python_source"),
+    current = restore_retraining_spec(
+        current, workflow.get("pipeline", {}).get("project_python_source")
     )
     # The current source is read live; only the active model's rows are replayed.
     bounded = _bounded(current, monitor)
     current_frame = read_live_snapshot(spark, bounded)
     train, _, _ = split_labeled_snapshot(current_frame, bounded, engine=engine)
-    saved = phase_training_spec(
-        training_spec_payload(saved, engine), artifact.pipeline.config.get("project_python_source")
-    )
+    saved = restore_retraining_spec(saved, artifact.pipeline.config.get("project_python_source"))
     try:
         baseline = _baseline_counts(
             spark, monitor, saved, old_train, engine, current, current_frame
         )
     finally:
-        phase_training_spec(
-            training_spec_payload(current, engine),
-            workflow.get("pipeline", {}).get("project_python_source"),
-        )
+        restore_retraining_spec(current, workflow.get("pipeline", {}).get("project_python_source"))
     columns = [*current.input_columns, current.target_column]
     counts = row_identity_counts(train, columns)
     changed = sum((counts - baseline).values())

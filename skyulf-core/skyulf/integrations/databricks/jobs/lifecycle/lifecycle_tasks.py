@@ -18,7 +18,7 @@ import polars as pl
 from skyulf.integrations.mlflow.shared._client import get_or_create_experiment
 
 from .....inference.probed_steps import without_partition_probe
-from .....inference.project_code import load_project_module, project_source_digest
+from .....inference.project_code import project_source_digest
 from ....mlflow.lifecycle.challenger import ChallengerLifecycle
 from ....mlflow.lifecycle.promotion import AliasChangeReceipt, ExclusiveAliasWriterAdmission
 from ....mlflow.lifecycle.validation import ModelComparisonReport
@@ -56,14 +56,7 @@ class _ReplayEvidence:
 
 def phase_training_spec(payload: dict[str, Any], source: str | None) -> training.TrainingSpec:
     """Restore pinned source settings after loading the saved custom-step identities."""
-    if source is not None:
-        module = load_project_module(source)
-        # custom_step registers inside builders, not when their classes are imported.
-        # Keep the saved steps authoritative; these calls restore process-local IDs.
-        for name in ("build_preprocessing", "build_pre_split_steps"):
-            factory = getattr(module, name, None)
-            if factory is not None:
-                factory()
+    training.restore_training_steps(source)
     return training.TrainingSpec.from_payload(payload)
 
 

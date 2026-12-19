@@ -28,7 +28,7 @@ from .....data.dataset import SplitDataset
 from .....inference.pipeline_evaluation import evaluate_holdout
 from .....inference.probed_rules import scoring_rules
 from .....inference.probed_steps import PROBED_NODES
-from .....inference.project_code import is_project_filter_step
+from .....inference.project_code import is_project_filter_step, load_project_module
 from .....leakage import step_learns_from_data
 from .....preprocessing.split import DataSplitter
 from .....registry import NodeRegistry
@@ -1027,6 +1027,18 @@ def log_pipeline_model(
     return log_pyfunc_model(
         artifact_path, run_id=run_id, artifact_path="model", tracking_uri=tracking_uri
     )
+
+
+def restore_training_steps(source: str | None) -> None:
+    """Register project builders before validating the pinned training steps."""
+    if source is not None:
+        module = load_project_module(source)
+        # custom_step registers inside builders, not when their classes are imported.
+        # Keep the saved steps authoritative; these calls restore process-local IDs.
+        for name in ("build_preprocessing", "build_pre_split_steps"):
+            factory = getattr(module, name, None)
+            if factory is not None:
+                factory()
 
 
 def training_spec_payload(spec: TrainingSpec, engine: str) -> dict[str, Any]:
