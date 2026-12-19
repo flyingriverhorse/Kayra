@@ -6,26 +6,16 @@ Set up one durable store before enabling production monitoring, or upgrade its o
 deploying a newer producer or dashboard. Follow [Enroll models](databricks_monitoring_enrollment.md)
 next.
 
-The end-to-end flow from scoring to dashboard is on the
-[monitoring overview](databricks_monitoring.md#how-monitoring-runs).
+See [how monitoring runs](databricks_monitoring.md#how-monitoring-runs) for the
+scoring handoff, paused schedule and retraining checks. Single, competition and
+model-set projects can share [one dashboard](databricks_monitoring_dashboard.md)
+in the existing Bundle.
 
 Set per-model measurement controls through the existing
 `monitoring_drift_thresholds` JSON variable. The [complete settings table](databricks_drift.md#configure-thresholds-and-measurement-limits)
 covers category grouping, uniqueness, summary caps, PSI severity wording and
 non-Spark row/byte budgets. Empty `{}` preserves existing enrollment defaults.
 These settings do not resize Spark compute or change model admission probes.
-
-The canonical dashboard definition is `src/monitoring/monitoring.lvdash.json`
-inside the existing Databricks project template. This is not a separate Bundle
-or another project template. Single, competition and model-set projects write to
-one configured store and display their evidence in one shared dashboard.
-
-| Operation | Trigger and effect |
-| --- | --- |
-| Measure drift and performance | Successful scoring calls the separate Spark monitoring job when monitoring is configured and enabled. A production-mode target is required; development targets bypass shared monitoring. |
-| Revisit delayed outcomes | Unpause the monitoring job's schedule after setup. The generated schedule starts paused. |
-| Refresh dashboard results | The configured native Dashboard task reruns published datasets after monitoring completes. It does not calculate new monitoring metrics. |
-| Request training | Drift or performance loss can qualify independently when its own policy enables retraining. Shared guards must also pass. |
 
 Changing training/scoring compute to a cluster does not enable monitoring, change
 its storage destination, or enable automatic retraining. The generated monitoring
@@ -42,15 +32,11 @@ consecutive-window policy or guarded training requests. See
 
 ## What to edit
 
-Setup asks `monitoring` (on or off) and, when on, `monitoring_schema` in both
-quick and detailed mode. An omitted or blank schema defaults to
-`skyulf_monitoring`; a different answer is preserved, and existing stores are
-never moved or migrated. The catalog is not asked: `monitoring_catalog` defaults to
-each target's own `catalog`. Setup writes both to `deployment/variables.yml`; see
-[the setup questions](databricks_project_setup.md#monitoring-destination). To
-use other names in one target, put this excerpt under
-`targets.<target>.variables` in `deployment/targets.yml`. The values are
-examples; use your existing catalog and a schema reserved for the shared store.
+[Setup](databricks_project_setup.md#monitoring-destination) saves the destination
+in `deployment/variables.yml`. With monitoring on, it defaults to the target's
+catalog and `skyulf_monitoring`. To override these names for one target, set
+`targets.<target>.variables` in `deployment/targets.yml`. Use an existing catalog
+and a schema reserved for monitoring. Changing names does not migrate data.
 
 ```yaml
 monitoring_catalog: operations

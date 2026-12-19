@@ -442,6 +442,7 @@ successfully activated generation during this recovery.
 | Symptom | Fix |
 | --- | --- |
 | First approval lacks a quality threshold | Set an absolute bound before training; saved policy cannot be replaced by editing YAML afterwards. |
+| `Pinned comparison no longer matches the supplied report.` | Approval compares the entire recomputed report, including `code_version`. A `skyulf-core` upgrade can change that field even when metrics match. Check the original run's package version, data and policy. Retry in the original pinned environment if still supported, or train and review a new candidate. Never edit the saved report or digest. |
 | Champion changed since review | Inspect a fresh comparison; the expected champion must match current controlled state. |
 | Alias write outcome is uncertain | Reconcile the original pending event before another lifecycle action. |
 | Promotion succeeded but scoring failed | Correct and retry score; no new training is required. |
