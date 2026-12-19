@@ -236,6 +236,7 @@ per-monitor settings; changing the dashboard does not change a measurement.
 | `psi_critical` | `0.25` | Critical severity wording. Positive and above `psi_moderate`. |
 | `monitor_max_rows` | Existing observation budget, capped at 1,000,000 | Explicit non-Spark observation row budget; integer 1–1,000,000. |
 | `monitor_max_bytes` | Existing observation budget, capped at 1 GiB | Explicit non-Spark observation byte budget; integer 1–1 GiB. |
+| `monitor_max_batches` | `100` | [Prediction table history entries per window](databricks_monitoring_enrollment.md), including maintenance operations. Integer 1–1,000 for both local and Spark readers. |
 | `missing_markers` | None | Object mapping monitored integer or floating-point feature columns to 1–100 marker values, for example `{"co_gt": [-200]}`. Matching values count as missing in both the reference and the current population. See [missing-value markers](#missing-value-markers). Monitoring only. |
 
 `monitor_max_rows` and `monitor_max_bytes` override driver materialization budgets,

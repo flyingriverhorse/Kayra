@@ -183,7 +183,18 @@ toward this limit because monitoring checks the window size before it selects
 scoring receipts. If you see `Monitoring window exceeds max_batches.`, check
 the table history for the same time range. In custom SDK runs, choose a shorter
 window or set `MonitorConfig.max_batches` to a higher value, up to 1,000.
-Generated enrollment uses the default.
+For generated projects, set `monitor_max_batches` in the existing
+`monitoring_drift_thresholds` JSON and re-enroll the model through normal
+activation or scoring. For example, to allow 250 entries, merge this setting
+with any existing overrides in the target variables.
+
+```yaml
+monitoring_drift_thresholds: '{"monitor_max_batches": 250}'
+```
+
+The override applies to local and Spark readers. Before enabling it, upgrade
+every producer and reader of the shared inventory to a Core build that accepts
+this key. Older builds reject unknown settings when loading the inventory.
 
 The inventory limit bounds enrolled
 models, not prediction rows. Refreshing the dashboard does not compute new
