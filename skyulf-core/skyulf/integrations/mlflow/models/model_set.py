@@ -1,10 +1,8 @@
 """Optional MLflow packaging for a complete pinned, locally executable model set."""
 
 import tempfile
-from collections.abc import Iterable, Iterator
-from copy import deepcopy
+from collections.abc import Iterable
 from dataclasses import replace
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -39,8 +37,6 @@ from ....inference.project_dependencies import (
 from ...databricks.feature_store.online_policy import (
     ONLINE_FEATURES_KEY,
     OnlineFeaturePolicy,
-    saved_online_policy,
-    validate_online_features,
 )
 from ..registration.registry import (
     ResolvedModel,
@@ -50,53 +46,23 @@ from ..registration.registry import (
 )
 from ..shared._nullable_transport import (
     TRANSPORT_KEY,
-    decode_frame,
-    restore_nullable_dtypes,
     transport_spec,
-    validated_transport,
 )
 from ..spark._spark_environment import pyfunc_environment
 from ..spark._spark_output import (
-    nullable_outputs,
-    prepare_spark_output,
-    require_spark_output,
-    score_prediction_batches,
     spark_output_params,
 )
 from ..spark.spark_model import (
     SAFETY_KEY,
     SOURCE_KEY,
+    artifact_inputs,
     optional_partition_certificate,
-    validate_worker_certificate,
 )
-from .pipeline_model import _manifest_requirements, validate_model_destination
+from .pipeline_model import _ArtifactPythonModel, _manifest_requirements, validate_model_destination
 
 
-def _inputs(artifact: ModelSetArtifact) -> Iterator[tuple[str, str]]:
-    """Read each model-set input in its declared order."""
-    return ((column.name, column.dtype) for column in artifact.manifest.input_schema)
-
-
-class SkyulfModelSetPythonModel(mlflow.pyfunc.PythonModel):
+class SkyulfModelSetPythonModel(_ArtifactPythonModel[ModelSetArtifact]):
     """Execute the frozen components and composition shipped in one package."""
-
-    def __init__(
-        self,
-        input_transport: dict[str, Any] | None = None,
-        safety_certificate: dict[str, Any] | None = None,
-        source_sha256: str | None = None,
-        online_policy: OnlineFeaturePolicy | None = None,
-    ) -> None:
-        """Defer loading fitted assets until MLflow supplies package context."""
-        self._artifact: ModelSetArtifact | None = None
-        self._input_transport = deepcopy(input_transport)
-        self._safety_certificate = deepcopy(safety_certificate)
-        self._source_sha256 = source_sha256
-        self._online_policy = None if online_policy is None else online_policy.to_dict()
-
-    def __getstate__(self) -> dict[str, Any]:
-        """Exclude process-local artifact paths and cached fitted objects."""
-        return {**self.__dict__, "_artifact": None}
 
     def load_context(self, context: Any) -> None:
         """Validate all packaged components and rules before prediction."""
@@ -104,58 +70,13 @@ class SkyulfModelSetPythonModel(mlflow.pyfunc.PythonModel):
             path = context.artifacts["model_set"]
         except (AttributeError, KeyError) as exc:
             raise ValueError("MLflow model is missing its model set artifact.") from exc
-        self._artifact = load_model_set(path)
-        self.input_transport()
-        saved_online_policy(
-            getattr(self, "_online_policy", None),
-            dict(_inputs(self._artifact)),
-            getattr(context, "model_config", None),
-        )
-        validate_worker_certificate(
-            self._artifact,
-            getattr(self, "_safety_certificate", None),
-            getattr(self, "_source_sha256", None),
-        )
-
-    def input_transport(self) -> dict[str, Any] | None:
-        """Return the artifact-validated nullable input contract without mutable aliases."""
-        if self._artifact is None:
-            raise RuntimeError("SkyulfModelSetPythonModel.load_context() was not called.")
-        return validated_transport(
-            getattr(self, "_input_transport", None),
-            _inputs(self._artifact),
-        )
+        self._validate_loaded(load_model_set(path), context)
 
     def predict(
         self, context: Any, model_input: pd.DataFrame, params: dict[str, Any] | None = None
     ) -> pd.DataFrame:
         """Score one bounded whole frame using explicit, preserved record keys."""
-        del context
-        if self._artifact is None:
-            raise RuntimeError("SkyulfModelSetPythonModel.load_context() was not called.")
-        if not isinstance(model_input, pd.DataFrame):
-            raise TypeError("Skyulf model set pyfunc requires a pandas DataFrame.")
-        policy = saved_online_policy(
-            getattr(self, "_online_policy", None),
-            dict(_inputs(self._artifact)),
-        )
-        validate_online_features(model_input, policy)
-        spark_output = require_spark_output(params, getattr(self, "_safety_certificate", None))
-        model_input = decode_frame(model_input, self.input_transport())
-        model_input = restore_nullable_dtypes(
-            model_input,
-            _inputs(self._artifact),
-        )
-        result = score_prediction_batches(
-            model_input, partial(predict_model_set, artifact=self._artifact), params, spark_output
-        )
-        return prepare_spark_output(
-            result,
-            model_set_output_schema(self._artifact),
-            spark_output,
-            nullable=nullable_outputs(self._artifact),
-            record_key_columns=self._artifact.manifest.record_key_columns,
-        )
+        return self._predict(model_input, params, predict_model_set)
 
 
 def log_model_set(
@@ -186,7 +107,7 @@ def model_set_save_options(
     artifact: ModelSetArtifact, directory: Path, *, online_policy: OnlineFeaturePolicy | None = None
 ) -> dict[str, Any]:
     """Build the identical set wrapper and immutable evidence for every logger."""
-    transport = transport_spec(_inputs(artifact))
+    transport = transport_spec(artifact_inputs(artifact))
     component_pins: dict[str, list[str]] = {}
 
     def collect_pins(branch: str, manifest: FittedPipelineManifest) -> None:
@@ -226,7 +147,7 @@ def _signature(artifact: ModelSetArtifact, *, spark_certified: bool = False) -> 
     """Require an exact MLflow scalar representation for every input and output."""
     from mlflow.models import ModelSignature  # noqa: PLC0415  # ty: ignore[unresolved-import]
 
-    inputs = signature_inputs(_inputs(artifact))
+    inputs = signature_inputs(artifact_inputs(artifact))
     options = {"params": spark_output_params()} if spark_certified else {}
     return ModelSignature(
         inputs=column_schema(inputs),

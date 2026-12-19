@@ -698,6 +698,43 @@ def test_spark_set_integer_keys_reject_noninteger_storage(expressions):
         spark_model._record_keys(frame, ("id",), (ColumnSpec(name="id", dtype="int64"),))
 
 
+@pytest.mark.parametrize("model_type", ["linear_regression", "logistic_regression"])
+def test_spark_bundle_and_pyfunc_score_the_same_rows(tmp_path, model_type):
+    """Portable and certified workers must keep labels, probabilities and large keys aligned."""
+    from skyulf.inference.bundle import build_bundle
+    from skyulf.inference.spark import _prediction_iterator
+    from skyulf.integrations.mlflow.models.pipeline_model import SkyulfPipelinePythonModel
+
+    frame = pd.DataFrame({"x": [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]})
+    frame["y"] = ["no"] * 3 + ["yes"] * 3 if model_type == "logistic_regression" else frame.x * 2
+    pipeline = SkyulfPipeline({"modeling": {"type": model_type}})
+    pipeline.fit(SplitDataset(train=frame, test=frame.head(0)), target_column="y")
+    bundle = build_bundle(pipeline, input_stage="raw", feature_order=("x",))
+    path = tmp_path / "model"
+    save_pipeline(pipeline, path)
+    adapter = SkyulfPipelinePythonModel(
+        None,
+        spark_model.partition_safety_certificate(load_pipeline(path)),
+        spark_model.runtime_source_digest(),
+    )
+    adapter.load_context(SimpleNamespace(artifacts={"local_pipeline": str(path)}))
+    query = pd.DataFrame(
+        {"id": range(2**53, 2**53 + 5), "x": [6.0, 4.0, 1.0, 5.0, 2.0]}, index=[4, 9, 4, -2, 1]
+    )
+    expected = adapter.predict(
+        None, query[["x"]], params={"spark_output": True, "spark_batch_rows": 2}
+    )
+    for state in (None, (bundle.feature_state, 8 * 1024 * 1024)):
+        worker = _prediction_iterator(
+            bundle.model_payload, bundle.manifest, ("id",), 2, preprocessing=state
+        )
+        chunks = list(worker(iter([query.iloc[:3], query.head(0), query.iloc[3:]])))
+        assert [len(chunk) for chunk in chunks] == [2, 1, 2]
+        result = pd.concat(chunks, ignore_index=True)
+        assert result.pop("id").tolist() == query.id.tolist()
+        pd.testing.assert_frame_equal(result, expected.reset_index(drop=True), check_dtype=False)
+
+
 def test_spark_worker_bounds_model_calls_and_preserves_duplicate_indices(
     artifact, tmp_path, monkeypatch
 ):

@@ -7,6 +7,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from ....inference._spark_prediction import spark_output_type
 from ....inference.fitted_pipeline import FittedPipelineArtifact, FittedPipelineManifest
 from ....inference.model_set import ModelSetArtifact
 from ....inference.model_set_scoring import model_set_output_schema
@@ -20,7 +21,7 @@ from ...databricks.feature_store.scoring import (
 )
 from ..registration.registry import download_registered_package, validate_registry_options
 from ..shared._client import make_registry_client
-from ..shared._model_metadata import mlflow_dtype, normalized_dtype, signature_inputs
+from ..shared._model_metadata import mlflow_dtype, signature_inputs
 from ..shared._nullable_transport import TRANSPORT_KEY, transport_spec
 from ._spark_environment import package_source_root, source_digest
 from ._spark_output import (
@@ -88,17 +89,25 @@ def validate_worker_certificate(
         raise ValueError("Spark worker runtime source differs from the packaged source.")
 
 
-def _contract(artifact: FittedPipelineArtifact | ModelSetArtifact) -> tuple[list, tuple]:
-    """Return ordered artifact inputs and every declared prediction output."""
+def artifact_inputs(artifact: FittedPipelineArtifact | ModelSetArtifact) -> list[tuple[str, str]]:
+    """Read the exact fitted input order for both pyfunc and Spark transport."""
     if isinstance(artifact, FittedPipelineArtifact):
-        inputs = list(
+        return list(
             zip(artifact.manifest.input_columns, artifact.manifest.input_dtypes, strict=True)
         )
-        return inputs, scoring_output_schema(artifact)
-    return (
-        [(column.name, column.dtype) for column in artifact.manifest.input_schema],
-        model_set_output_schema(artifact),
-    )
+    return [(column.name, column.dtype) for column in artifact.manifest.input_schema]
+
+
+def artifact_outputs(artifact: FittedPipelineArtifact | ModelSetArtifact) -> tuple:
+    """Use the same ordered outputs on the driver and worker."""
+    if isinstance(artifact, FittedPipelineArtifact):
+        return scoring_output_schema(artifact)
+    return model_set_output_schema(artifact)
+
+
+def _contract(artifact: FittedPipelineArtifact | ModelSetArtifact) -> tuple[list, tuple]:
+    """Return ordered artifact inputs and every declared prediction output."""
+    return artifact_inputs(artifact), artifact_outputs(artifact)
 
 
 def _validate_request(model_uri: str, env_manager: str, keys: tuple[str, ...]) -> None:
@@ -235,25 +244,11 @@ def _expected_inputs(inputs: list) -> list:
     return [(name, mlflow_dtype(dtype)) for name, dtype in signature_inputs(inputs)]
 
 
-_normalized_dtype = normalized_dtype
-
-
 def _spark_type(dtype: str) -> Any:
-    """Map each supported exact scalar dtype without a scalar-double approximation."""
+    """Resolve the pyfunc transport dtype after any nullable conversion."""
     from pyspark.sql import types  # noqa: PLC0415  # ty: ignore[unresolved-import]
 
-    mapping = {
-        "int32": types.IntegerType,
-        "int64": types.LongType,
-        "float32": types.FloatType,
-        "float64": types.DoubleType,
-        "bool": types.BooleanType,
-        "string": types.StringType,
-    }
-    try:
-        return mapping[dtype]()
-    except KeyError as exc:
-        raise ValueError(f"Unsupported Spark pyfunc output dtype: {dtype}.") from exc
+    return spark_output_type(types, dtype, allow_32bit=True)
 
 
 def _quoted(name: str) -> str:

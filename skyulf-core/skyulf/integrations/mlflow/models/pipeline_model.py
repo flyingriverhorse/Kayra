@@ -5,9 +5,8 @@ certify row-local HTTP serving or Spark partition safety.
 """
 
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable
 from copy import deepcopy
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +26,7 @@ from ....inference.fitted_pipeline import (
     FittedPipelineManifest,
     load_pipeline,
 )
+from ....inference.model_set import ModelSetArtifact
 from ....inference.pipeline_scoring import (
     score_pipeline,
     scoring_output_schema,
@@ -59,18 +59,15 @@ from ..spark._spark_output import (
 from ..spark.spark_model import (
     SAFETY_KEY,
     SOURCE_KEY,
+    artifact_inputs,
+    artifact_outputs,
     optional_partition_certificate,
     validate_worker_certificate,
 )
 
 
-def _inputs(artifact: FittedPipelineArtifact) -> Iterator[tuple[str, str]]:
-    """Pair fitted names with their exact dtypes in manifest order."""
-    return zip(artifact.manifest.input_columns, artifact.manifest.input_dtypes, strict=True)
-
-
-class SkyulfPipelinePythonModel(mlflow.pyfunc.PythonModel):
-    """Load one fitted pandas/Polars pipeline and retain its recorded execution engine."""
+class _ArtifactPythonModel[T: FittedPipelineArtifact | ModelSetArtifact](mlflow.pyfunc.PythonModel):
+    """Validate saved policy and transport consistently for local and Spark pyfunc calls."""
 
     def __init__(
         self,
@@ -80,7 +77,7 @@ class SkyulfPipelinePythonModel(mlflow.pyfunc.PythonModel):
         online_policy: OnlineFeaturePolicy | None = None,
     ) -> None:
         """Start unloaded until MLflow provides the saved artifact path."""
-        self._artifact: FittedPipelineArtifact | None = None
+        self._artifact: T | None = None
         self._input_transport = deepcopy(input_transport)
         self._safety_certificate = deepcopy(safety_certificate)
         self._source_sha256 = source_sha256
@@ -90,63 +87,86 @@ class SkyulfPipelinePythonModel(mlflow.pyfunc.PythonModel):
         """Reload saved project classes through context in each fresh process."""
         return {**self.__dict__, "_artifact": None}
 
-    def load_context(self, context: Any) -> None:
-        """Validate the trusted pipeline artifact before the first prediction."""
-        try:
-            artifact_path = context.artifacts["local_pipeline"]
-        except (AttributeError, KeyError) as exc:
-            raise ValueError("MLflow model is missing the local pipeline artifact.") from exc
-        self._artifact = load_pipeline(artifact_path)
+    def _loaded(self) -> T:
+        """Require load_context before accessing fitted data."""
+        if self._artifact is None:
+            raise RuntimeError(f"{type(self).__name__}.load_context() was not called.")
+        return self._artifact
+
+    def _validate_loaded(self, artifact: T, context: Any) -> None:
+        """Validate transport, online policy and any worker certificate before prediction."""
+        self._artifact = artifact
         self.input_transport()
         saved_online_policy(
             getattr(self, "_online_policy", None),
-            dict(_inputs(self._artifact)),
+            dict(artifact_inputs(artifact)),
             getattr(context, "model_config", None),
         )
         validate_worker_certificate(
-            self._artifact,
+            artifact,
             getattr(self, "_safety_certificate", None),
             getattr(self, "_source_sha256", None),
         )
 
     def input_transport(self) -> dict[str, Any] | None:
         """Return a detached transport contract checked against the loaded artifact."""
-        if self._artifact is None:
-            raise RuntimeError("SkyulfPipelinePythonModel.load_context() was not called.")
         return validated_transport(
-            getattr(self, "_input_transport", None),
-            _inputs(self._artifact),
+            getattr(self, "_input_transport", None), artifact_inputs(self._loaded())
         )
+
+    def _predict(
+        self,
+        model_input: pd.DataFrame,
+        params: dict[str, Any] | None,
+        score: Callable[[pd.DataFrame, T], pd.DataFrame],
+    ) -> pd.DataFrame:
+        """Decode named inputs once, score certified chunks and encode nullable results."""
+        artifact = self._loaded()
+        if not isinstance(model_input, pd.DataFrame):
+            kind = "model set" if isinstance(artifact, ModelSetArtifact) else "local"
+            raise TypeError(f"Skyulf {kind} pyfunc requires a pandas DataFrame.")
+        inputs = artifact_inputs(artifact)
+        policy = saved_online_policy(getattr(self, "_online_policy", None), dict(inputs))
+        validate_online_features(model_input, policy)
+        spark_output = require_spark_output(params, getattr(self, "_safety_certificate", None))
+        model_input = decode_frame(model_input, self.input_transport())
+        if (
+            not isinstance(artifact, FittedPipelineArtifact)
+            or artifact.manifest.fitted_engine == "pandas"
+        ):
+            model_input = restore_nullable_dtypes(model_input, inputs)
+        result = score_prediction_batches(
+            model_input, lambda chunk: score(chunk, artifact), params, spark_output
+        )
+        return prepare_spark_output(
+            result,
+            artifact_outputs(artifact),
+            spark_output,
+            nullable=nullable_outputs(artifact),
+            record_key_columns=(
+                artifact.manifest.record_key_columns
+                if isinstance(artifact, ModelSetArtifact)
+                else ()
+            ),
+        )
+
+
+class SkyulfPipelinePythonModel(_ArtifactPythonModel[FittedPipelineArtifact]):
+    """Load one fitted pandas/Polars pipeline and retain its recorded execution engine."""
+
+    def load_context(self, context: Any) -> None:
+        """Validate the trusted pipeline artifact before the first prediction."""
+        try:
+            artifact_path = context.artifacts["local_pipeline"]
+        except (AttributeError, KeyError) as exc:
+            raise ValueError("MLflow model is missing the local pipeline artifact.") from exc
+        self._validate_loaded(load_pipeline(artifact_path), context)
 
     def predict(
         self, context: Any, model_input: pd.DataFrame, params: dict[str, Any] | None = None
     ) -> pd.DataFrame:
         """Apply the saved fit engine to MLflow's named pandas input columns."""
-        del context
-        if self._artifact is None:
-            raise RuntimeError("SkyulfPipelinePythonModel.load_context() was not called.")
-        if not isinstance(model_input, pd.DataFrame):
-            raise TypeError("Skyulf local pyfunc requires a pandas DataFrame.")
-        policy = saved_online_policy(
-            getattr(self, "_online_policy", None),
-            dict(_inputs(self._artifact)),
-        )
-        validate_online_features(model_input, policy)
-        spark_output = require_spark_output(params, getattr(self, "_safety_certificate", None))
-        model_input = decode_frame(model_input, self.input_transport())
-        model_input = _restore_nullable_dtypes(model_input, self._artifact)
-        result = score_prediction_batches(
-            model_input,
-            partial(score_pipeline, artifact=self._artifact),
-            params,
-            spark_output,
-        )
-        return prepare_spark_output(
-            result,
-            scoring_output_schema(self._artifact),
-            spark_output,
-            nullable=nullable_outputs(self._artifact),
-        )
+        return self._predict(model_input, params, score_pipeline)
 
 
 def log_pipeline_model(
@@ -182,7 +202,7 @@ def pipeline_model_save_options(
     online_policy: OnlineFeaturePolicy | None = None,
 ) -> dict[str, Any]:
     """Share the exact fitted pyfunc, schema and worker evidence across loggers."""
-    transport = transport_spec(_inputs(artifact))
+    transport = transport_spec(artifact_inputs(artifact))
     certificate = optional_partition_certificate(artifact)
     options, source_sha256 = pyfunc_environment(
         directory, pip_requirements(artifact), spark_certified=bool(certificate)
@@ -218,7 +238,7 @@ def _signature(artifact: FittedPipelineArtifact, *, spark_certified: bool = Fals
         ModelSignature,
     )
 
-    inputs = column_schema(signature_inputs(_inputs(artifact)))
+    inputs = column_schema(signature_inputs(artifact_inputs(artifact)))
     outputs = column_schema(
         (column.name, column.dtype) for column in scoring_output_schema(artifact)
     )
@@ -229,7 +249,7 @@ def _signature(artifact: FittedPipelineArtifact, *, spark_certified: bool = Fals
 def _input_example(artifact: FittedPipelineArtifact) -> pd.DataFrame:
     """Build a synthetic typed row without retaining training data."""
     values: dict[str, pd.Series] = {}
-    for name, dtype in _inputs(artifact):
+    for name, dtype in artifact_inputs(artifact):
         normalized = normalized_dtype(dtype)
         if normalized == "string":
             values[name] = pd.Series(["example"], dtype="object")
@@ -241,7 +261,7 @@ def _input_example(artifact: FittedPipelineArtifact) -> pd.DataFrame:
             values[name] = pd.Series([0.0], dtype=normalized)
         else:
             raise ValueError(f"Unsupported MLflow local input dtype: {dtype}.")
-    transport = transport_spec(_inputs(artifact))
+    transport = transport_spec(artifact_inputs(artifact))
     return encode_frame(pd.DataFrame(values), transport)
 
 
@@ -273,16 +293,3 @@ def validate_model_destination(run_id: str, artifact_path: str, tracking_uri: st
         raise ValueError("artifact_path cannot contain URI delimiters.")
     if tracking_uri is not None and (type(tracking_uri) is not str or not tracking_uri.strip()):
         raise ValueError("tracking_uri must be a non-empty string or None.")
-
-
-def _restore_nullable_dtypes(frame: pd.DataFrame, artifact: FittedPipelineArtifact) -> pd.DataFrame:
-    """Restore exact pandas extension types erased by MLflow scalar signatures.
-
-    Only the matching NumPy storage type is accepted; integer inputs never
-    pass through a float conversion. MLflow can reject nullable integer or
-    boolean nulls in legacy packages before this adapter is reached. New
-    packages use the explicit nullable transport before this restoration.
-    """
-    if artifact.manifest.fitted_engine != "pandas":
-        return frame
-    return restore_nullable_dtypes(frame, _inputs(artifact))
