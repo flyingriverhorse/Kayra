@@ -122,6 +122,14 @@ python run_skyulf.py
 
 `run_skyulf.py` starts the FastAPI server.
 
+On Windows, if `python` opens the Microsoft Store or PowerShell cannot find
+Python, run the project interpreter directly from the repository root.
+Once the dependencies are installed, this works without activating the environment.
+
+```powershell
+.\.venv\Scripts\python.exe .\run_skyulf.py
+```
+
 </details>
 
 <details>
