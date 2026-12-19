@@ -221,6 +221,32 @@ def test_plain_sklearn_does_not_import_or_pin_native_libraries(frame, tmp_path, 
     assert json.loads((path / "manifest.json").read_text())["project_requirements"] == []
 
 
+@pytest.mark.parametrize("name", ["pandas", "polars"])
+def test_stable_frame_patch_drift_warns_and_preserves_manifest(frame, tmp_path, monkeypatch, name):
+    """A stable patch update must not strand a saved pipeline or rewrite its provenance."""
+    path = tmp_path / "frame-patch"
+    save_pipeline(_fit(frame), path)
+    original = load_pipeline(path).manifest
+    installed = dict(original.requirements)
+    installed[name] = installed[name].rsplit(".", 1)[0] + ".999"
+    monkeypatch.setattr(fitted_pipeline, "runtime_requirements", lambda: tuple(installed.items()))
+    with pytest.warns(UserWarning, match=name):
+        assert load_pipeline(path).manifest == original
+
+
+@pytest.mark.parametrize(
+    ("name", "actual"),
+    [("pandas", "2.4.0"), ("polars", "2.3.2rc1"), ("numpy", "2.3.2"), ("scikit-learn", "2.3.2")],
+)
+def test_patch_exception_excludes_estimator_and_unstable_versions(name, actual):
+    """A patch exception must not allow incompatible estimator or pre-release runtimes."""
+    from skyulf.inference._manifest import runtime_mismatch
+
+    assert runtime_mismatch(name, "2.3.1", actual) == (
+        f"runtime mismatch for {name}: requires 2.3.1, found {actual}."
+    )
+
+
 def test_same_python_minor_accepts_patch_difference(frame, tmp_path, monkeypatch):
     """Manifest reconstruction must honor the runtime guard's Python major/minor contract."""
     path = tmp_path / "python-patch"
