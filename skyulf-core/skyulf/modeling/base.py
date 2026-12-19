@@ -26,11 +26,21 @@ from ._evaluation.classification import evaluate_classification_model
 from ._evaluation.clustering import evaluate_clustering_model
 from ._evaluation.regression import evaluate_regression_model
 from ._evaluation.schemas import ModelEvaluationReport
+from ._evaluation.thresholds import apply_thresholds
 from ._sample_weights import validate_sample_weight
 from .cross_validation import perform_cross_validation
 from .fold_preprocessing import FoldPreprocessor
 
 logger = logging.getLogger(__name__)
+
+
+def _uses_method(instance: Any, implementation: Any) -> bool:
+    """Recognize the standard bound method, including inherited implementations."""
+    method = getattr(instance, implementation.__name__, None)
+    return (
+        getattr(method, "__self__", None) is instance
+        and getattr(method, "__func__", None) is implementation
+    )
 
 
 def extract_xy(data: Any, target_column: str) -> tuple[Any, Any]:
@@ -672,7 +682,7 @@ class StatefulEstimator:
             return None
 
         X = self._evaluation_features(X)
-        y_pred = self.applier.predict(X, self.model)
+        y_pred, y_proba, probabilities = self._split_predictions(X, problem_type)
         model_to_evaluate = self._unwrap_tuned_model()
 
         if problem_type == "clustering":
@@ -688,7 +698,6 @@ class StatefulEstimator:
             )
             return split_report
 
-        y_proba, probabilities = self._split_probabilities(X, problem_type)
         evaluation_data["splits"][split_name] = self._build_split_raw_data(y, y_pred, y_proba)
 
         return self._evaluate_split_with_model(
@@ -753,32 +762,49 @@ class StatefulEstimator:
             return self.model[0]
         return self.model
 
-    def _split_probabilities(
-        self, X: Any, problem_type: str
-    ) -> tuple[dict[str, Any] | None, Any | None]:
-        """Return the export payload and, for unmodified sklearn output, the metric input."""
-        if problem_type != "classification":
-            return None, None
+    def _probability_reuse(self) -> tuple[bool, Any]:
+        """Check which consumers can use the exported matrix without bypassing overrides."""
         from ._tuning.engine import TuningApplier  # noqa: PLC0415 - imports the base classes
         from .sklearn_wrapper import SklearnApplier  # noqa: PLC0415 - imports the base classes
 
-        predict_proba = self.applier.predict_proba
-        frame = cast(pd.DataFrame | None, predict_proba(X, self.model))
-        if frame is None:
-            return None, None
-        values = frame.to_numpy()
-        payload = {"classes": frame.columns.tolist(), "values": values.tolist()}
+        thresholds = None
+        exporter = self.applier
         # A custom applier can round or reorder probabilities for export.
         # The standard tuner forwards the base matrix unchanged. Split metadata
         # has already been excluded by _evaluation_features for both paths.
-        if (
-            isinstance(self.applier, TuningApplier)
-            and getattr(predict_proba, "__self__", None) is self.applier
-            and getattr(predict_proba, "__func__", None) is TuningApplier.predict_proba
+        if isinstance(self.applier, TuningApplier) and _uses_method(
+            self.applier, TuningApplier.predict_proba
         ):
-            predict_proba = self.applier.base_applier.predict_proba
-        direct = getattr(predict_proba, "__func__", None) is SklearnApplier.predict_proba
-        return payload, values if direct else None
+            exporter = self.applier.base_applier
+            if (
+                _uses_method(self.applier, TuningApplier.predict)
+                and isinstance(self.model, tuple)
+                and len(self.model) == 2
+                and hasattr(self.model[0], "classes_")
+                and hasattr(self.model[0], "predict_proba")
+            ):
+                thresholds = getattr(self.model[1], "decision_thresholds", None)
+        direct = _uses_method(exporter, SklearnApplier.predict_proba)
+        return direct, thresholds if direct else None
+
+    def _split_predictions(
+        self, X: Any, problem_type: str
+    ) -> tuple[Any, dict[str, Any] | None, Any | None]:
+        """Share one probability pass between tuned decisions, raw data and scores."""
+        if problem_type != "classification":
+            return self.applier.predict(X, self.model), None, None
+        direct, thresholds = self._probability_reuse()
+        predictions = self.applier.predict(X, self.model) if thresholds is None else None
+        frame = cast(pd.DataFrame | None, self.applier.predict_proba(X, self.model))
+        if frame is None:
+            return predictions, None, None
+        values = frame.to_numpy()
+        if thresholds is not None:
+            predictions = apply_thresholds(
+                values, thresholds, classes=self._unwrap_tuned_model().classes_
+            )
+        payload = {"classes": frame.columns.tolist(), "values": values.tolist()}
+        return predictions, payload, values if direct else None
 
     @staticmethod
     def _evaluate_split_with_model(

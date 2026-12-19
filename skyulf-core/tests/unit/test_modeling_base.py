@@ -595,7 +595,7 @@ def test_tuned_probabilities_reused_after_excluding_split_metadata(monkeypatch, 
 
     report = estimator.evaluate(dataset, "target")
 
-    assert spy.call_count == (3 if threshold is None else 6)
+    assert spy.call_count == 3
     test = frame.iloc[160:]
     scores = original(test.drop(columns=["target", "group"]).to_numpy())
     raw = report["raw_data"]["splits"]["test"]
@@ -607,10 +607,36 @@ def test_tuned_probabilities_reused_after_excluding_split_metadata(monkeypatch, 
     )
 
 
+def test_tuned_export_reuse_preserves_custom_label_decisions():
+    """Standard probability export does not imply a custom tuner uses the saved cutoff."""
+    from types import SimpleNamespace
+
+    from skyulf.modeling._tuning.engine import TuningApplier
+
+    class CustomTuner(TuningApplier):
+        def predict(self, df, model_artifact):
+            """Choose the first label even when the saved cutoff selects the second."""
+            return pd.Series(np.zeros(len(df), dtype=int))
+
+    dataset, frame = _classification_dataset()
+    estimator = StatefulEstimator(LogisticRegressionCalculator(), LogisticRegressionApplier(), "lr")
+    estimator.fit_predict(dataset, "target", config={})
+    model = estimator.model
+    assert model is not None
+    estimator.model = (model, SimpleNamespace(decision_thresholds=0.0))
+    estimator.applier = CustomTuner(estimator.applier)
+    raw = estimator.evaluate(dataset, "target")["raw_data"]["splits"]["test"]
+    scores = model.predict_proba(frame.iloc[160:].drop(columns="target").to_numpy())
+    assert raw["y_proba"]["values"] == scores.tolist()
+    assert raw["y_pred"] == [0] * len(scores)
+
+
 @pytest.mark.parametrize("custom", ["plain", "tuned_base", "tuner"])
 @pytest.mark.parametrize("reverse", [False, True])
-def test_evaluate_keeps_model_scores_for_custom_applier(reverse, custom):
+def test_evaluate_keeps_model_scores_for_custom_applier(reverse, custom, monkeypatch):
     """Reordered or rounded export probabilities must not change model metrics."""
+    from unittest.mock import Mock
+
     dataset, frame = _classification_dataset()
 
     class ExportApplier(LogisticRegressionApplier):
@@ -638,11 +664,16 @@ def test_evaluate_keeps_model_scores_for_custom_applier(reverse, custom):
             else TuningApplier(estimator.applier)
         )
         estimator.model = (model, {})
+    original = model.predict_proba
+    spy = Mock(wraps=original)
+    monkeypatch.setattr(model, "predict_proba", spy)
     report = estimator.evaluate(dataset, "target")
 
+    assert spy.call_count == 4  # One export and one unmodified metric input per split.
     test = frame.iloc[160:]
-    scores = model.predict_proba(test.drop(columns="target").to_numpy())
+    scores = original(test.drop(columns="target").to_numpy())
     raw = report["raw_data"]["splits"]["test"]["y_proba"]
+    assert raw["classes"] == (["1", "0"] if reverse else ["0", "1"])
     assert raw["values"] == (scores[:, ::-1] if reverse else scores.round()).tolist()
     assert report["splits"]["test"].metrics["roc_auc"] == pytest.approx(
         roc_auc_score(test["target"], scores[:, 1])
