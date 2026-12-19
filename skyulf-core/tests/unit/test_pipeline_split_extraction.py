@@ -1,5 +1,7 @@
 """Tests for SkyulfPipeline.get_fitted_split() (convenience split-extraction API)."""
 
+from unittest.mock import patch
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -24,6 +26,21 @@ def _config(test_size=0.25, random_state=42):
         ],
         "modeling": {"type": "logistic_regression"},
     }
+
+
+@pytest.mark.parametrize("already_tracing", [False, True])
+def test_get_fitted_split_leaves_memory_tracing_alone(sample_classification_data, already_tracing):
+    """The throwaway chain must not start profiling or alter a caller's trace."""
+    data = sample_classification_data.drop(columns=["category"])
+    pipeline = SkyulfPipeline(_config())
+    with patch("skyulf.preprocessing.base.tracemalloc") as trace:
+        trace.is_tracing.return_value = already_tracing
+        trace.get_traced_memory.return_value = (10, 20)
+        X_train, _, X_test, _ = pipeline.get_fitted_split(data, target_column="target")
+    assert len(X_train) + len(X_test) == len(data)
+    trace.start.assert_not_called()
+    trace.reset_peak.assert_not_called()
+    trace.stop.assert_not_called()
 
 
 def test_get_fitted_split_returns_plain_pandas_objects(sample_classification_data):

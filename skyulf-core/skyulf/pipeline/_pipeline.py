@@ -617,9 +617,10 @@ class SkyulfPipeline:
         ):
             logger.warning(warning)
 
-        transformed_data, _ = FeatureEngineer(
-            self.preprocessing_steps, _validated=True
-        ).fit_transform(data, target_column=target_column)
+        engineer = FeatureEngineer(self.preprocessing_steps, _validated=True)
+        # Split extraction discards the temporary chain's profiling counters.
+        engineer._start_memory_trace = False
+        transformed_data, _ = engineer.fit_transform(data, target_column=target_column)
 
         if not isinstance(transformed_data, SplitDataset):
             raise ValueError(
