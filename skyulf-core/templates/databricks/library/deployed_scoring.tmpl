@@ -1,0 +1,10 @@
+{{- /* Endpoint-only projects never schedule batch scoring or history recovery. */ -}}
+{{- define "deployed_score_handoff" -}}
+{{- if and (ne .prediction_delivery "endpoint") (eq .score_follow_champion "true") -}}
+after_alias_change
+{{- else -}}disabled{{- end -}}
+{{- end -}}
+
+{{- define "deployed_auto_rebuild_on_cdf_expiry" -}}
+{{- if eq .prediction_delivery "endpoint" -}}false{{- else -}}{{.rescore_when_history_expires}}{{- end -}}
+{{- end -}}

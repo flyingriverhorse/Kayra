@@ -35,8 +35,8 @@ resources:
 {{end}}
             base_parameters:
               workflow_contract: "3"
-              deployed_score_handoff: "{{if eq .score_follow_champion "true"}}after_alias_change{{else}}disabled{{end}}"
-              deployed_auto_rebuild_on_cdf_expiry: "{{.rescore_when_history_expires}}"
+              deployed_score_handoff: "{{template `deployed_score_handoff` .}}"
+              deployed_auto_rebuild_on_cdf_expiry: "{{template `deployed_auto_rebuild_on_cdf_expiry` .}}"
               score_model_version: '{{"{{job.parameters.score_model_version}}"}}'
               job_run_id: '{{"{{job.run_id}}"}}'
               task_key: score
@@ -92,8 +92,8 @@ resources:
               job_run_id: '{{"{{job.run_id}}"}}'
               task_key: recover_predictions
               workspace_host: ${workspace.host}
-              deployed_score_handoff: "{{if eq .score_follow_champion "true"}}after_alias_change{{else}}disabled{{end}}"
-              deployed_auto_rebuild_on_cdf_expiry: "{{.rescore_when_history_expires}}"
+              deployed_score_handoff: "{{template `deployed_score_handoff` .}}"
+              deployed_auto_rebuild_on_cdf_expiry: "{{template `deployed_auto_rebuild_on_cdf_expiry` .}}"
               config_path: ${workspace.file_path}/config/training.yml
               catalog: ${var.catalog}
               input_schema: ${var.input_schema}
@@ -136,8 +136,8 @@ resources:
             notebook_path: ../src/jobs/scoring_report.py
             base_parameters:
               workflow_contract: "3"
-              deployed_score_handoff: "{{if eq .score_follow_champion "true"}}after_alias_change{{else}}disabled{{end}}"
-              deployed_auto_rebuild_on_cdf_expiry: "{{.rescore_when_history_expires}}"
+              deployed_score_handoff: "{{template `deployed_score_handoff` .}}"
+              deployed_auto_rebuild_on_cdf_expiry: "{{template `deployed_auto_rebuild_on_cdf_expiry` .}}"
               config_path: ${workspace.file_path}/config/training.yml
               catalog: ${var.catalog}
               input_schema: ${var.input_schema}
@@ -191,8 +191,8 @@ resources:
               task_key: prepare_monitoring
               workspace_host: ${workspace.host}
               workflow_contract: "3"
-              deployed_score_handoff: "{{if eq .score_follow_champion "true"}}after_alias_change{{else}}disabled{{end}}"
-              deployed_auto_rebuild_on_cdf_expiry: "{{.rescore_when_history_expires}}"
+              deployed_score_handoff: "{{template `deployed_score_handoff` .}}"
+              deployed_auto_rebuild_on_cdf_expiry: "{{template `deployed_auto_rebuild_on_cdf_expiry` .}}"
               score_model_version: '{{"{{job.parameters.score_model_version}}"}}'
               config_path: ${workspace.file_path}/config/training.yml
               catalog: ${var.catalog}

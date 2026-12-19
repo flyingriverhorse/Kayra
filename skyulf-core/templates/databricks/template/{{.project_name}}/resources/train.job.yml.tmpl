@@ -50,7 +50,7 @@ resources:
               workspace_host: ${workspace.host}
               repair_count: '{{"{{job.repair_count}}"}}'
               execution_count: '{{"{{task.execution_count}}"}}'
-              deployed_score_handoff: "{{if eq .prediction_delivery "endpoint"}}disabled{{else}}{{if eq .score_follow_champion "true"}}after_alias_change{{else}}disabled{{end}}{{end}}"
+              deployed_score_handoff: "{{template `deployed_score_handoff` .}}"
 {{- if ne .prediction_delivery "batch"}}
               deployed_serving_endpoint: "true"
               serving_config_path: ${workspace.file_path}/config/serving.yml
@@ -60,7 +60,7 @@ resources:
               bundle_target: ${bundle.target}
               bundle_mode: ${bundle.mode}
 {{end}}
-              deployed_auto_rebuild_on_cdf_expiry: "{{if eq .prediction_delivery "endpoint"}}false{{else}}{{.rescore_when_history_expires}}{{end}}"
+              deployed_auto_rebuild_on_cdf_expiry: "{{template `deployed_auto_rebuild_on_cdf_expiry` .}}"
               lifecycle_action: '{{"{{job.parameters.lifecycle_action}}"}}'
               candidate_version: '{{"{{job.parameters.candidate_version}}"}}'
               expected_champion_version: '{{"{{job.parameters.expected_champion_version}}"}}'
@@ -211,7 +211,7 @@ resources:
               workspace_host: ${workspace.host}
               repair_count: '{{"{{job.repair_count}}"}}'
               execution_count: '{{"{{task.execution_count}}"}}'
-              deployed_score_handoff: "{{if eq .prediction_delivery "endpoint"}}disabled{{else}}{{if eq .score_follow_champion "true"}}after_alias_change{{else}}disabled{{end}}{{end}}"
+              deployed_score_handoff: "{{template `deployed_score_handoff` .}}"
 {{- if ne .prediction_delivery "batch"}}
               deployed_serving_endpoint: "true"
               serving_config_path: ${workspace.file_path}/config/serving.yml
@@ -221,7 +221,7 @@ resources:
               bundle_target: ${bundle.target}
               bundle_mode: ${bundle.mode}
 {{end}}
-              deployed_auto_rebuild_on_cdf_expiry: "{{if eq .prediction_delivery "endpoint"}}false{{else}}{{.rescore_when_history_expires}}{{end}}"
+              deployed_auto_rebuild_on_cdf_expiry: "{{template `deployed_auto_rebuild_on_cdf_expiry` .}}"
               lifecycle_action: '{{"{{job.parameters.lifecycle_action}}"}}'
               candidate_version: '{{"{{job.parameters.candidate_version}}"}}'
               expected_champion_version: '{{"{{job.parameters.expected_champion_version}}"}}'
