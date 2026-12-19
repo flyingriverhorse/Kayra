@@ -5,6 +5,7 @@ import pytest
 import skyulf.modeling  # noqa: F401 - registers the model nodes
 import skyulf.preprocessing  # noqa: F401 - registers the preprocessing nodes
 from skyulf import registry_admission as admission
+from skyulf.core.capabilities import UnsupportedExecutionError, require_capability
 from skyulf.inference import (
     _partition_builtins,
     _partition_models,
@@ -88,3 +89,21 @@ def test_unregistered_node_lookup_raises():
     """Unknown IDs fail loudly instead of reading as undeclared."""
     with pytest.raises(ValueError, match="not found in registry"):
         admission.spark_admission("no_such_node")
+
+
+@pytest.mark.parametrize("parent", [object, NodeRegistry.get_calculator("StandardScaler")])
+def test_custom_calculators_cannot_inherit_batch_admission(monkeypatch, parent):
+    """A custom node using a reviewed applier still needs its own execution declaration."""
+    for field in ("_calculators", "_appliers", "_metadata"):
+        monkeypatch.setattr(NodeRegistry, field, getattr(NodeRegistry, field).copy())
+    scaler = NodeRegistry.get_applier("StandardScaler")
+    NodeRegistry.register("CustomScale", scaler)(type("CustomCalculator", (parent,), {}))
+    config = {"with_mean": True, "with_std": True}
+    require_capability(
+        "StandardScaler", "apply", "pandas", config=config, execution_kind="python_batch"
+    )
+    assert admission.spark_admission("CustomScale") is None
+    with pytest.raises(UnsupportedExecutionError):
+        require_capability(
+            "CustomScale", "apply", "pandas", config=config, execution_kind="python_batch"
+        )
