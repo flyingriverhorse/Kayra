@@ -194,9 +194,27 @@ def _validated_engineer(
     bundle: InferenceBundle, options: ExecutionOptions, *, local_engine: str | None = None
 ) -> FeatureEngineer:
     """Return the engineer restored during validation for this call only."""
+    return _validate_in_memory(bundle, options, local_engine)[1]
+
+
+def _validate_in_memory(
+    bundle: InferenceBundle, options: ExecutionOptions, local_engine: str | None = None
+) -> tuple[bytes, FeatureEngineer]:
+    """Revalidate caller-supplied metadata and keep the exact checked bytes for saving."""
     if not isinstance(bundle, InferenceBundle):
         raise TypeError("Expected InferenceBundle.")
-    manifest = BundleManifest.model_validate_json(manifest_bytes(bundle.manifest))
+    metadata = manifest_bytes(bundle.manifest)
+    manifest = BundleManifest.model_validate_json(metadata)
+    return metadata, _restore_engineer(bundle, manifest, options, local_engine)
+
+
+def _restore_engineer(
+    bundle: InferenceBundle,
+    manifest: BundleManifest,
+    options: ExecutionOptions,
+    local_engine: str | None = None,
+) -> FeatureEngineer:
+    """Check normalized size, integrity and runtime using the freshly parsed manifest."""
     if len(manifest_bytes(manifest)) + len(bundle.feature_state) > options.state_max_bytes:
         raise ValueError("Bundle metadata and FE exceed state_max_bytes.")
     if len(bundle.model_payload) > options.model_max_bytes:
@@ -302,10 +320,8 @@ def save_bundle(
     bundle: InferenceBundle, path: str | Path, *, options: ExecutionOptions | None = None
 ) -> None:
     """Write a new bundle directory; refuse to overwrite an existing path."""
-    validate_bundle_contract(bundle, _options(options))
-    write_payloads(
-        path, manifest_bytes(bundle.manifest), bundle.feature_state, bundle.model_payload
-    )
+    metadata, _ = _validate_in_memory(bundle, _options(options))
+    write_payloads(path, metadata, bundle.feature_state, bundle.model_payload)
 
 
 def load_bundle(path: str | Path, *, options: ExecutionOptions | None = None) -> InferenceBundle:
@@ -317,6 +333,6 @@ def load_bundle(path: str | Path, *, options: ExecutionOptions | None = None) ->
     budget = _options(options)
     manifest, features, model = read_payloads(path, budget)
     bundle = InferenceBundle(manifest, features, model)
-    validate_bundle_contract(bundle, budget)
+    _restore_engineer(bundle, manifest, budget)
     load_model(model, manifest)
     return bundle

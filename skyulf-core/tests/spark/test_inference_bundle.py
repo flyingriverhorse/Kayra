@@ -65,6 +65,22 @@ def test_local_prediction_restores_feature_state_once(fitted_regression_pipeline
                 )
 
 
+def test_bundle_reuses_manifest_within_each_disk_operation(fitted_regression_pipeline, tmp_path):
+    """Reuse the checked bytes on save and the schema already parsed on load."""
+    from skyulf.inference import bundle as bundles
+
+    bundle = build_bundle(fitted_regression_pipeline, input_stage="raw", feature_order=("x", "z"))
+    path = tmp_path / "model"
+    with patch.object(bundles, "manifest_bytes", wraps=bundles.manifest_bytes) as encode:
+        save_bundle(bundle, path)
+        assert encode.call_count == 2  # input bytes and normalized size check
+    manifest = type(bundle.manifest)
+    with patch.object(manifest, "model_validate_json", wraps=manifest.model_validate_json) as parse:
+        restored = load_bundle(path)
+        parse.assert_called_once_with((path / "manifest.json").read_bytes())
+    assert restored == bundle
+
+
 def test_polars_apply_and_empty_input(fitted_regression_pipeline, raw_frame):
     """Local engine changes and empty batches must retain the declared output schema."""
     bundle = build_bundle(fitted_regression_pipeline, input_stage="raw", feature_order=("x", "z"))
