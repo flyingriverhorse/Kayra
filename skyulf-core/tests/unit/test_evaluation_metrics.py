@@ -92,6 +92,42 @@ def test_binary_metrics_share_one_positive_class_pass(monkeypatch):
     assert result == {"precision": 1 / 3, "recall": 1 / 2, "f1": 2 / 5}
 
 
+@pytest.mark.parametrize("classes", [["yes", "no"], ["z", "a", "m"]])
+def test_probability_scores_follow_unsorted_model_classes(classes):
+    """Sorting labels without their probability columns can invert a perfect classifier."""
+    model = Mock(classes_=np.array(classes))
+    y = pd.Series(classes * 2)
+    X = pd.DataFrame({"x": range(len(y))})
+    proba = np.tile(np.eye(len(classes)), (2, 1))
+    omitted = {}
+    metrics = calculate_classification_metrics(
+        model, X, y, predictions=y, proba=proba, omitted_metrics=omitted
+    )
+    assert not omitted
+    assert metrics["log_loss"] == pytest.approx(0.0, abs=1e-12)
+    assert metrics["pr_auc_weighted"] == 1
+    for key in metrics_mod.ROC_AUC_VARIANTS:
+        assert metrics[key] == 1
+    np.testing.assert_array_equal(proba.argmax(axis=1), list(range(len(classes))) * 2)
+
+
+def test_unorderable_probability_labels_do_not_discard_valid_metrics():
+    """Malformed model labels must leave hard predictions and metric-level failures visible."""
+    model = Mock(classes_=np.array(["a", 1], dtype=object))
+    y = pd.Series([0, 1])
+    omitted = {}
+    metrics = calculate_classification_metrics(
+        model,
+        pd.DataFrame({"x": [1, 2]}),
+        y,
+        predictions=y,
+        proba=np.eye(2),
+        omitted_metrics=omitted,
+    )
+    assert metrics["accuracy"] == metrics["roc_auc"] == 1
+    assert "log_loss" in omitted
+
+
 def test_classification_metrics_binary_adds_unweighted_variants(binary_data):
     """Binary classification should include unweighted precision/recall/f1 keys."""
     model, X, y = binary_data

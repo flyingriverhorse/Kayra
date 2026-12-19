@@ -311,7 +311,6 @@ def _add_multiclass_roc_pr_auc_metrics(
     y_arr: Any,
     proba: Any,
     classes: Any,
-    class_count: int,
     omitted_metrics: dict[str, str] | None = None,
 ) -> None:
     """Adds OVR/OVO ROC-AUC variants and weighted PR-AUC to ``metrics`` in-place for multiclass proba.
@@ -349,54 +348,17 @@ def _add_multiclass_roc_pr_auc_metrics(
     )
 
 
-def _add_roc_pr_auc_metrics(
-    metrics: dict[str, float],
-    model: Any,
-    y_arr: Any,
-    proba: Any,
-    class_count: int,
-    omitted_metrics: dict[str, str] | None = None,
-) -> None:
-    """Adds ROC-AUC/PR-AUC metrics (binary or multiclass OVR/OVO) to ``metrics`` in-place.
-
-    Each metric is computed in isolation so a single failure omits only that
-    metric (with a warning) instead of dropping the others.
-    """
-    if class_count == 2:
-        _try_add_metric(
-            metrics, "roc_auc", roc_auc_score, y_arr, proba[:, 1], omitted_metrics=omitted_metrics
-        )
-        # `average_precision_score` defaults to pos_label=1 — unlike
-        # `roc_auc_score`, which infers the positive class from the sorted
-        # uniques. With labels like {1, 2}, `proba[:, 1]` is P(classes_[1]) but
-        # pos_label=1 names the *negative* class, so PR-AUC is computed for the
-        # inverted problem (0.32 reported for a 0.97 model) with no warning;
-        # with string labels it raises and the metric vanishes. Resolve the
-        # positive class from the model's own class order, as
-        # `_add_binary_unweighted_metrics` and the PR-curve builder do.
-        classes_ = getattr(model, "classes_", None)
-        pos_label = classes_[1] if classes_ is not None and len(classes_) == 2 else 1
-        _try_add_metric(
-            metrics,
-            "pr_auc",
-            average_precision_score,
-            y_arr,
-            proba[:, 1],
-            pos_label=pos_label,
-            omitted_metrics=omitted_metrics,
-        )
-        _add_binary_probability_aliases(metrics)
-        return
-    # Explicitly pass the full label set the model was trained on
-    # (`classes`, resolved below) so a CV fold whose validation
-    # split happens not to contain every trained class doesn't
-    # raise "Number of classes in y_true not equal to columns
-    # in y_score" — previously dropped these metrics entirely.
-    classes = getattr(model, "classes_", None)
-    if classes is None or len(classes) != class_count:
-        classes = np.arange(class_count)
-
-    _add_multiclass_roc_pr_auc_metrics(metrics, y_arr, proba, classes, class_count, omitted_metrics)
+def _ordered_probability_columns(classes: Any, proba: Any) -> tuple[Any, Any]:
+    """Align columns for sklearn metrics that infer sorted labels, keeping exports intact."""
+    try:
+        labels = np.asarray(classes)
+        if labels.ndim == 1 and np.any(labels[1:] < labels[:-1]):
+            order = np.argsort(labels)
+            return labels[order], proba[:, order]
+    except (TypeError, ValueError):
+        # Leave malformed label diagnostics to the individual scorers.
+        return classes, proba
+    return classes, proba
 
 
 def _add_binary_probability_aliases(metrics: dict[str, float]) -> None:
@@ -442,10 +404,34 @@ def _add_probability_based_metrics(
     classes = getattr(model, "classes_", None)
     if classes is None or len(classes) != class_count:
         classes = np.arange(class_count)
+    labels, ordered = _ordered_probability_columns(classes, proba)
     _try_add_metric(
-        metrics, "log_loss", log_loss, y_arr, proba, labels=classes, omitted_metrics=omitted_metrics
+        metrics,
+        "log_loss",
+        log_loss,
+        y_arr,
+        ordered,
+        labels=labels,
+        omitted_metrics=omitted_metrics,
     )
-    _add_roc_pr_auc_metrics(metrics, model, y_arr, proba, class_count, omitted_metrics)
+    if class_count == 2:
+        # ROC-AUC infers the sorted-last class. PR-AUC and curves retain
+        # the model's second class, even for custom orderings.
+        _try_add_metric(
+            metrics, "roc_auc", roc_auc_score, y_arr, ordered[:, 1], omitted_metrics=omitted_metrics
+        )
+        _try_add_metric(
+            metrics,
+            "pr_auc",
+            average_precision_score,
+            y_arr,
+            proba[:, 1],
+            pos_label=classes[1],
+            omitted_metrics=omitted_metrics,
+        )
+        _add_binary_probability_aliases(metrics)
+    else:
+        _add_multiclass_roc_pr_auc_metrics(metrics, y_arr, ordered, labels, omitted_metrics)
 
 
 def calculate_regression_metrics(
