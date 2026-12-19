@@ -187,6 +187,13 @@ def _options(options: ExecutionOptions | None) -> ExecutionOptions:
 
 def validate_bundle_contract(bundle: InferenceBundle, options: ExecutionOptions) -> None:
     """Check all metadata and byte identities before any estimator deserialization."""
+    _validated_engineer(bundle, options)
+
+
+def _validated_engineer(
+    bundle: InferenceBundle, options: ExecutionOptions, *, local_engine: str | None = None
+) -> FeatureEngineer:
+    """Return the engineer restored during validation for this call only."""
     if not isinstance(bundle, InferenceBundle):
         raise TypeError("Expected InferenceBundle.")
     manifest = BundleManifest.model_validate_json(manifest_bytes(bundle.manifest))
@@ -201,13 +208,16 @@ def validate_bundle_contract(bundle: InferenceBundle, options: ExecutionOptions)
         raise ValueError("Bundle payload checksum mismatch.")
     if semantic_digest(manifest) != manifest.semantic_digest:
         raise ValueError("Bundle semantic digest mismatch.")
-    FeatureEngineer.from_state(
-        bundle.feature_state,
-        execution_options=ExecutionOptions("pandas", state_max_bytes=options.state_max_bytes),
+    restore_options = (
+        replace(options, engine=local_engine)
+        if local_engine is not None and bundle.input_stage == "raw"
+        else ExecutionOptions("pandas", state_max_bytes=options.state_max_bytes)
     )
+    engineer = FeatureEngineer.from_state(bundle.feature_state, execution_options=restore_options)
     if json.loads(bundle.feature_state)["semantic_digest"] != manifest.fe_semantic_digest:
         raise ValueError("Feature state semantic digest mismatch.")
     check_runtime(manifest)
+    return engineer
 
 
 def _validate_frame(frame: Any, expected: tuple[ColumnSpec, ...], where: str) -> None:
@@ -240,17 +250,13 @@ def predict_local(
     if not isinstance(frame, pd.DataFrame | pl.DataFrame):
         raise TypeError("predict_local requires a pandas or Polars DataFrame.")
     budget = _options(options)
-    validate_bundle_contract(bundle, budget)
+    engine = "polars" if isinstance(frame, pl.DataFrame) else "pandas"
+    engineer = _validated_engineer(bundle, budget, local_engine=engine)
     manifest = bundle.manifest
     _validate_frame(frame, manifest.input_schema, "bundle input")
     features = frame
     if bundle.input_stage == "raw":
-        local_options = replace(
-            budget, engine="polars" if isinstance(frame, pl.DataFrame) else "pandas"
-        )
-        features = FeatureEngineer.from_state(
-            bundle.feature_state, execution_options=local_options
-        ).transform(frame, preserve_rows=True)
+        features = engineer.transform(frame, preserve_rows=True)
     _validate_frame(features, manifest.feature_schema, "model features")
     index = frame.index if isinstance(frame, pd.DataFrame) else pd.RangeIndex(len(frame))
     if len(frame) == 0:
