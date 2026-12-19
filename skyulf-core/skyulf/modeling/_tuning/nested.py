@@ -10,7 +10,7 @@ import pandas as pd
 
 from .._cv_weights import preflight_weights, take_weights, weight_kwargs
 from ..cross_validation import _aggregate_metrics
-from .cv_policy import effective_cv_type, policy_description, policy_splitter
+from .cv_policy import FrozenSplit, effective_cv_type, policy_description, policy_splitter
 from .grid_random import _slice_fold_rows, fit_and_score_candidate_fold
 from .metrics import resolve_metric
 from .nested_threshold import score_nested_threshold, select_nested_threshold
@@ -89,23 +89,30 @@ def _outer_score(
     return float(score), metrics
 
 
-def _nested_partitions(
+def prepare_nested_splits(
     X: Any,
     y: Any,
     config: TuningConfig,
-    inner_config: TuningConfig,
     problem_type: str,
     metadata: dict[str, np.ndarray],
-) -> tuple[Any, list[Any]]:
-    """Validate every inner and outer split before the first candidate is fitted."""
-    outer = policy_splitter(config, problem_type, y, metadata)
+    sample_weight: Any = None,
+    outer: FrozenSplit | None = None,
+) -> tuple[FrozenSplit, TuningConfig, list[FrozenSplit]]:
+    """Validate all splits and weights, including for a fixed recipe on shared outer folds."""
+    outer_config, inner_config = _nested_configs(config, problem_type)
+    _require_fold_labels(y, outer_config, problem_type)
+    if outer is None:
+        outer = policy_splitter(outer_config, problem_type, y, metadata)
     inner = []
     for train, _test in outer.split(X, y):
         fold_y = _slice_fold_rows(y, train)
         _require_fold_labels(fold_y, inner_config, problem_type)
         inner_metadata = {key: values[train] for key, values in metadata.items()}
         inner.append(policy_splitter(inner_config, problem_type, fold_y, inner_metadata))
-    return outer, inner
+    _preflight_nested_weights(sample_weight, outer, inner, X, y)
+    final_cv = policy_splitter(inner_config, problem_type, y, metadata)
+    preflight_weights(sample_weight, final_cv, X, y)
+    return outer, inner_config, inner
 
 
 def _evaluate_selected(
@@ -206,17 +213,11 @@ def run_nested_search(
     budgets apply independently to each inner search and the final search. Outer
     scores never participate in final hyperparameter selection.
     """
-    outer_config, inner_config = _nested_configs(config, tuner.problem_type)
-    _require_fold_labels(y, outer_config, tuner.problem_type)
     metadata = split_metadata or {}
-    outer, inner_splitters = _nested_partitions(
-        X, y, outer_config, inner_config, tuner.problem_type, metadata
+    outer, inner_config, inner_splitters = prepare_nested_splits(
+        X, y, config, tuner.problem_type, metadata, sample_weight
     )
     partitions = list(outer.split(np.asarray(X), np.asarray(y)))
-
-    _preflight_nested_weights(sample_weight, outer, inner_splitters, X, y)
-    final_cv = policy_splitter(inner_config, tuner.problem_type, y, metadata)
-    preflight_weights(sample_weight, final_cv, X, y)
     folds = []
     for index, (train, test) in enumerate(partitions):
         if log_callback:

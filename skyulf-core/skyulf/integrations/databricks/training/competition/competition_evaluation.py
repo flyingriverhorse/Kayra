@@ -26,12 +26,16 @@ from .....modeling._tuning.cv_policy import (
 from .....modeling._tuning.engine import TuningCalculator
 from .....modeling._tuning.grid_random import fit_and_score_candidate_fold
 from .....modeling._tuning.metrics import resolve_metric
+from .....modeling._tuning.nested import prepare_nested_splits
+from .....modeling._tuning.params import seed_params
 from .....modeling._tuning.schemas import TuningConfig
 from .....modeling._tuning.splitters import build_shuffle_split_cv, nested_inner_folds
+from .....modeling.regression import LinearRegressionCalculator
 from .....preprocessing.fold_adapter import (
     FeatureEngineerFoldAdapter,
     merged_branch_step_unsafe_reason,
 )
+from .....preprocessing.scaling.standard import StandardScalerCalculator
 from .....registry import NodeRegistry
 from ..thresholds.decision_thresholds import threshold_policy
 from ..thresholds.threshold_cv import evaluate_threshold_cv
@@ -171,6 +175,54 @@ def _candidate_recipe(artifact: FittedPipelineArtifact) -> tuple[Any, dict, dict
     return calculator, params, evidence
 
 
+def _ordinary_precision(column: Any) -> bool:
+    """Keep enough float64 headroom for scaling, weighting and squared prediction errors."""
+    values = np.asarray(column)
+    if values.dtype.kind not in "iu" and values.dtype != np.float64:
+        return False
+    # Leave extreme magnitudes to the actual inner fits. In particular a tiny
+    # inner training range can yield an overflowing validation error.
+    magnitude = np.abs(values.astype(np.float64, copy=False))
+    eps = np.finfo(np.float64).eps
+    return bool(np.all((magnitude == 0) | ((magnitude >= eps) & (magnitude <= 1 / eps))))
+
+
+def _ordinary_precision_inputs(X: Any, y: Any, sample_weight: Any) -> bool:
+    """Inspect before combining columns, which can hide float32 weight downcasts."""
+    if sample_weight is not None and not _ordinary_precision(sample_weight):
+        return False
+    return _ordinary_precision(y) and all(_ordinary_precision(X[name]) for name in X.columns)
+
+
+def _can_score_fixed(
+    calculator: Any,
+    params: dict,
+    evidence: dict | None,
+    pipeline: dict,
+    X: Any,
+    y: Any,
+    sample_weight: Any,
+) -> bool:
+    """Only skip singleton fits for ordinary least squares on finite numeric data.
+
+    Other estimators or transforms can fail on the smaller inner training sets
+    even when every outer fit succeeds (e.g. too many nearest neighbours).
+    """
+    if evidence is not None or type(calculator) is not LinearRegressionCalculator:
+        return False
+    if params.keys() - {"fit_intercept"} or type(params.get("fit_intercept", True)) is not bool:
+        return False
+    steps = pipeline.get("preprocessing", [])
+    if len(steps) > 1:
+        return False
+    if (
+        steps
+        and NodeRegistry.get_calculator(steps[0]["transformer"]) is not StandardScalerCalculator
+    ):
+        return False
+    return _ordinary_precision_inputs(X, y, sample_weight)
+
+
 def _ordinary_scores(
     X: Any,
     y: Any,
@@ -180,6 +232,7 @@ def _ordinary_scores(
     scorer: str,
     adapter: FeatureEngineerFoldAdapter,
     sample_weight: Any = None,
+    nested_policy: TuningConfig | None = None,
 ) -> list[float]:
     """Refit every fold independently and fail the candidate if even one score is missing."""
     scores = []
@@ -201,11 +254,15 @@ def _ordinary_scores(
             log_callback=None,
             preprocessing=deepcopy(adapter),
             fold_errors=errors,
+            seed_params_overlay=seed_params(nested_policy) if nested_policy else None,
+            evaluation_metrics={} if nested_policy else None,
             model_calculator=calculator,
             sample_weight=sample_weight,
         )
         if not math.isfinite(score):
             detail = errors[0] if errors else "nonfinite score"
+            if nested_policy:
+                raise ValueError(f"Nested CV outer fold {index + 1} failed: {detail}")
             raise ValueError(f"Competition fold {index + 1} failed: {detail}")
         scores.append(float(score))
     return scores
@@ -323,7 +380,8 @@ def evaluate_competition_candidate(
     Ordinary searches are post-selection diagnostics: their selected parameters
     were chosen using these training rows, so scores are not unbiased estimates.
     Nested searches use actual stored outer scores, never final-search best_score.
-    Fixed nested candidates run a singleton search with the requested objective.
+    Fixed least squares can score the shared outer folds directly after nested
+    admission. Other fixed recipes retain singleton searches for fit validation.
     The legacy cv_results argument is accepted for callers, but cannot override
     artifact-backed evidence or supply differently defined fixed-model metrics.
     """
@@ -362,8 +420,28 @@ def evaluate_competition_candidate(
     plan = build_fold_plan(policy, task, prepared_y, metadata)
     calculator, params, evidence = _candidate_recipe(artifact)
     if cv.method == "nested_cv":
-        report = _nested_report(X, y, calculator, params, policy, adapter, evidence, sample_weight)
-        scores = _nested_scores(report, policy, task, scorer, plan)
+        if _can_score_fixed(
+            calculator, params, evidence, pipeline, prepared_X, prepared_y, ordered_weight
+        ):
+            prepare_nested_splits(
+                prepared_X, prepared_y, policy, task, metadata, ordered_weight, outer=plan
+            )
+            scores = _ordinary_scores(
+                prepared_X,
+                prepared_y,
+                calculator,
+                params,
+                plan,
+                scorer,
+                adapter,
+                ordered_weight,
+                nested_policy=policy,
+            )
+        else:
+            report = _nested_report(
+                X, y, calculator, params, policy, adapter, evidence, sample_weight
+            )
+            scores = _nested_scores(report, policy, task, scorer, plan)
         mode = "nested_cv"
     else:
         scores = _ordinary_scores(
