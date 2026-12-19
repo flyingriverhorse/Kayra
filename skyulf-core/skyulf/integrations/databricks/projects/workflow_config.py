@@ -464,7 +464,7 @@ def preview_summary(config: dict[str, Any], *, action: str = "score") -> str:
     single model or competition; model-set branches score the set champion instead.
     """
     checked = validate_workflow_config(config, action=action)
-    training_status = _training_status(checked)
+    training_status = _training_status(checked, action)
     threshold = checked.get("quality_threshold")
     activation = (
         f"{checked['promotion_policy']}, threshold {threshold}"
@@ -500,12 +500,13 @@ def preview_summary(config: dict[str, Any], *, action: str = "score") -> str:
     return "\n".join(lines)
 
 
-def _training_status(checked: dict[str, Any]) -> str:
-    """Report whether training selection is complete without failing a scoring preview."""
-    try:
-        validate_workflow_config(checked, action="train")
-    except ValueError as exc:
-        return f"needs configuration: {exc}"
+def _training_status(checked: dict[str, Any], action: str) -> str:
+    """Only saved-model previews need a separate, nonfatal training readiness check."""
+    if action != "train":
+        try:
+            validate_workflow_config(checked, action="train")
+        except ValueError as exc:
+            return f"needs configuration: {exc}"
     return "configured (source data and permissions not checked)"
 
 
@@ -735,7 +736,7 @@ def preview_workflow_config(config: dict[str, Any], *, action: str = "score") ->
     """
     checked = validate_workflow_config(config, action=action)
     cv = CVSpec.from_workflow(checked)
-    lines = _preview_training_source(checked, _training_status(checked))
+    lines = _preview_training_source(checked, _training_status(checked, action))
     lines.extend(
         _preview_steps(checked.get("pre_split_steps", []), "  No pre-split cleanup steps.")
     )

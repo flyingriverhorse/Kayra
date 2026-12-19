@@ -1,6 +1,7 @@
 """Offline setup explains the actual Core pipeline without contacting Databricks."""
 
 from copy import deepcopy
+from unittest.mock import patch
 
 import pytest
 
@@ -8,6 +9,22 @@ from skyulf.integrations.databricks.projects.workflow_config import (
     preview_summary,
     preview_workflow_config,
 )
+
+
+@pytest.mark.parametrize("preview", [preview_summary, preview_workflow_config])
+@pytest.mark.parametrize("action", ["train", "score", "approve"])
+def test_preview_validates_each_required_action_once(workflow_config, preview, action):
+    """Reuse the training preflight while checking readiness for saved-model actions."""
+    from skyulf.integrations.databricks.projects import workflow_config as workflow
+
+    with patch.object(
+        workflow, "validate_workflow_config", wraps=workflow.validate_workflow_config
+    ) as validate:
+        report = preview(workflow_config, action=action)
+
+    assert "configured (source data and permissions not checked)" in report
+    expected = ["train"] if action == "train" else [action, "train"]
+    assert [call.kwargs["action"] for call in validate.call_args_list] == expected
 
 
 def test_preview_preserves_step_order_and_separates_cv_from_holdout(workflow_config):
