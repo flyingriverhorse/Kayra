@@ -14,6 +14,7 @@ import pytest
 from skyulf.core.schema import SchemaMismatchError, SkyulfSchema
 from skyulf.data.dataset import SplitDataset
 from skyulf.engines import get_engine
+from skyulf.inference import load_pipeline, predict_pipeline
 from skyulf.pipeline import SkyulfPipeline
 
 
@@ -78,8 +79,40 @@ def test_predict_rejects_changed_input_columns(engine, tuning, change):
     if engine == "polars":
         features = pl.from_pandas(features)
 
-    with pytest.raises(SchemaMismatchError):
+    with pytest.raises(SchemaMismatchError) as error:
         pipeline.predict(features)
+    if change == "reorder":
+        assert error.value.order_mismatch
+    else:
+        assert error.value.missing == ["alpha"]
+        assert error.value.unexpected == ["unknown"]
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+def test_saved_input_schema_checks_dtype_after_engine_conversion(tmp_path, engine):
+    """Null values may reach the imputer, but a saved artifact never guesses a new dtype."""
+    data = pd.DataFrame({"x": [1.0, 3.0, 5.0, 7.0], "y": [2.0, 6.0, 10.0, 14.0]})
+    pipeline = SkyulfPipeline(
+        {
+            "preprocessing": [
+                {"name": "fill", "transformer": "SimpleImputer", "params": {"columns": ["x"]}}
+            ],
+            "modeling": {"type": "linear_regression"},
+        }
+    )
+    pipeline.fit(pl.from_pandas(data) if engine == "polars" else data, target_column="y")
+    pipeline.save(tmp_path / "model")
+    artifact = load_pipeline(tmp_path / "model")
+    query = pd.DataFrame({"x": [None, 3.0]})
+    integers = pd.DataFrame({"x": [2, 3]})
+    for convert in (pd.DataFrame, pl.from_pandas):
+        result = predict_pipeline(convert(query), artifact)
+        np.testing.assert_allclose(result["prediction"], [8.0, 6.0])
+        with pytest.raises(SchemaMismatchError) as error:
+            predict_pipeline(convert(integers), artifact)
+        assert error.value.dtype_mismatches["x"] == (
+            ("Float64", "Int64") if engine == "polars" else ("float64", "int64")
+        )
 
 
 @pytest.mark.parametrize("engine", ["pandas", "polars"])

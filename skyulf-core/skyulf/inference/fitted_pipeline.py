@@ -388,7 +388,13 @@ def require_pipeline_scope(
 def predict_pipeline(
     frame: pd.DataFrame | pl.DataFrame, artifact: FittedPipelineArtifact
 ) -> pd.DataFrame:
-    """Apply saved preprocessing and publish null outcomes for fitted row exclusions."""
+    """Apply saved preprocessing and publish null outcomes for fitted row exclusions.
+
+    Supply just the fitted inputs in training order. Unlike direct pipeline prediction,
+    this entry point also checks dtypes after conversion to the fitted engine. Cast
+    integer inputs explicitly when the model expects floats. Typed nulls reach the
+    fitted preprocessing steps, so null handling depends on the saved pipeline.
+    """
     if not isinstance(artifact, FittedPipelineArtifact):
         raise TypeError("Expected a FittedPipelineArtifact.")
     if not isinstance(frame, pd.DataFrame | pl.DataFrame):
