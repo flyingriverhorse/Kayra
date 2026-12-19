@@ -199,6 +199,23 @@ def setup(api, plan):
     )
 
 
+def test_scheduled_step_checks_current_receipt_under_admission(setup, monkeypatch):
+    """Reusing a job snapshot must retain the locked read and reject stale observations."""
+    from unittest.mock import Mock
+
+    before = setup.store.load()
+    load = Mock(wraps=setup.store.load)
+    monkeypatch.setattr(setup.store, "load", load)
+    args = {"store": setup.store, "admission": setup.admission, "expected_receipt": before}
+    result = setup.api.reconcile_rollout(setup.client, **args)
+    assert result.receipt_id == before["receipt_id"]
+    load.assert_called_once_with()
+    setup.store.write(before, expected_receipt_id=before["receipt_id"])
+    with pytest.raises(ValueError, match="receipt changed"):
+        setup.api.advance_rollout(setup.client, **args)
+    assert not setup.client.puts
+
+
 def test_receipt_write_hashes_each_readback_once(setup, monkeypatch):
     """Both remote reads must remain verified without hashing the same final read twice."""
     from unittest.mock import Mock

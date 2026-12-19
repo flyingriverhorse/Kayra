@@ -392,16 +392,28 @@ def _reconcile(
 
 @contextmanager
 def _admitted_rollout(
-    client: Any, store: MLflowRolloutStore, admission: PublishAdmission
+    client: Any,
+    store: MLflowRolloutStore,
+    admission: PublishAdmission,
+    expected_receipt: dict[str, Any] | None = None,
 ) -> Iterator[tuple[dict[str, Any], RolloutEndpointPlan, RolloutState, DailyRolloutPolicy]]:
     """Select the endpoint lock, then verify the current receipt while holding it."""
     host = _host(client)
-    _, initial_state, _ = _validated(store.load(), host)
-    with _admission(admission, host, initial_state.endpoint_name):
+    if expected_receipt is None:
+        _, initial_state, _ = _validated(store.load(), host)
+        endpoint = initial_state.endpoint_name
+    else:
+        # A caller's snapshot only selects the lock. The locked read authorizes the step.
+        endpoint = expected_receipt["state"]["endpoint_name"]
+    with _admission(admission, host, endpoint):
         record = store.load()
         plan, state, policy = _validated(record, host)
-        if state.endpoint_name != initial_state.endpoint_name:
+        if state.endpoint_name != endpoint:
             raise ValueError("Rollout endpoint changed after admission selection.")
+        if expected_receipt is not None and finite_json_digest(record) != finite_json_digest(
+            expected_receipt
+        ):
+            raise ValueError("Rollout receipt changed since the scheduled step began.")
         yield record, plan, state, policy
 
 
@@ -429,9 +441,10 @@ def reconcile_rollout(
     store: MLflowRolloutStore,
     admission: PublishAdmission,
     clock: Callable[[], datetime] = _now,
+    expected_receipt: dict[str, Any] | None = None,
 ) -> RolloutResult:
     """Resume definitely unsent writes and reconcile uncertain ones without resubmitting."""
-    with _admitted_rollout(client, store, admission) as (record, plan, state, _):
+    with _admitted_rollout(client, store, admission, expected_receipt) as (record, plan, state, _):
         if record["status"] == "PREPARED":
             return _reconcile(client, store, record, plan, state, clock)
         ready = _committed_ready(client, record, plan, state)
@@ -532,9 +545,15 @@ def advance_rollout(
     admission: PublishAdmission,
     evidence: RolloutEvidence | None = None,
     clock: Callable[[], datetime] = _now,
+    expected_receipt: dict[str, Any] | None = None,
 ) -> RolloutResult:
     """Decide at most one step; COMPLETE is durable but never mutates model aliases."""
-    with _admitted_rollout(client, store, admission) as (record, plan, state, policy):
+    with _admitted_rollout(client, store, admission, expected_receipt) as (
+        record,
+        plan,
+        state,
+        policy,
+    ):
         if record["status"] == "PREPARED":
             return _reconcile(client, store, record, plan, state, clock)
         ready = _committed_ready(client, record, plan, state)
