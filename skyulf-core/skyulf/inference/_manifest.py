@@ -188,21 +188,24 @@ def runtime_requirements() -> tuple[tuple[str, str], ...]:
     return (("python", platform.python_version()), *((name, version(name)) for name in _PACKAGES))
 
 
+def runtime_mismatch(name: str, expected: str, actual: str) -> str | None:
+    """Compare Python major/minor and exact package pins for both artifact formats."""
+    if actual == expected or (
+        name == "python" and actual.split(".")[:2] == expected.split(".")[:2]
+    ):
+        return None
+    return f"runtime mismatch for {name}: requires {expected}, found {actual}."
+
+
 def check_runtime(manifest: BundleManifest) -> None:
     """Require compatible Python and exact estimator dependency versions for pickle loading."""
     current = dict(runtime_requirements())
     for name, expected in manifest.requirements:
         actual = current[name]
-        if name == "python":
-            compatible = actual.split(".")[:2] == expected.split(".")[:2]
-        elif name in {"skyulf-core", "scikit-learn", "numpy", "scipy"}:
-            compatible = actual == expected
-        else:
+        if name not in {"python", "skyulf-core", "scikit-learn", "numpy", "scipy"}:
             continue
-        if not compatible:
-            raise ValueError(
-                f"Bundle runtime mismatch for {name}: requires {expected}, found {actual}."
-            )
+        if mismatch := runtime_mismatch(name, expected, actual):
+            raise ValueError(f"Bundle {mismatch}")
 
 
 def semantic_digest(manifest: BundleManifest) -> str:

@@ -28,7 +28,7 @@ from ..core.schema import SkyulfSchema
 from ..pipeline import SkyulfPipeline
 from ..preprocessing._exclusion import is_exclusion_step
 from ..preprocessing._target_labels import original_labels
-from ._manifest import checksum, label_dtype, runtime_requirements
+from ._manifest import checksum, label_dtype, runtime_mismatch, runtime_requirements
 from ._model_requirements import native_model_requirements
 from ._storage import parse_manifest, read_bounded
 from .project_code import MAX_PROJECT_SOURCE_BYTES, load_project_module, project_source_digest
@@ -232,20 +232,11 @@ def _check_runtime(manifest: FittedPipelineManifest) -> None:
     """Reject incompatible Python or dependency versions before loading pickle."""
     verify_project_requirements(manifest.project_requirements)
     current = dict(runtime_requirements())
-    required = dict(manifest.requirements)
     if tuple(name for name, _ in manifest.requirements) != tuple(current):
         raise ValueError("Local artifact runtime requirements are incomplete.")
-    for name in ("python", "skyulf-core", "scikit-learn", "numpy", "scipy", "pandas", "polars"):
-        actual, expected = current[name], required[name]
-        matches = (
-            actual.split(".")[:2] == expected.split(".")[:2]
-            if name == "python"
-            else actual == expected
-        )
-        if not matches:
-            raise ArtifactRuntimeMismatchError(
-                f"Local artifact runtime mismatch for {name}: requires {expected}, found {actual}."
-            )
+    for name, expected in manifest.requirements:
+        if mismatch := runtime_mismatch(name, expected, current[name]):
+            raise ArtifactRuntimeMismatchError(f"Local artifact {mismatch}")
 
 
 def save_pipeline(
