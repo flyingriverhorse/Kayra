@@ -61,6 +61,22 @@ def test_split_digest_matches_local(spark, partitions, stratify):
     }
 
 
+def test_freshness_counts_use_utc_instants_and_preserve_wall_times(spark):
+    """Spark workers in different time zones must reproduce the original UTC row identities."""
+    winter = datetime(2026, 1, 1, 0, 0, 0, 123456, tzinfo=UTC)
+    summer = datetime(2026, 7, 1, 22, 30, tzinfo=UTC)
+    wall = datetime(2026, 1, 1, 9, 30)
+    rows = [(winter, wall, 1), (summer, None, 2), (None, wall, 3), (winter, wall, 1)]
+    frame = spark.createDataFrame(rows, "x timestamp, wall timestamp_ntz, y long")
+    columns = ["wall", "y", "x"]
+    expected = pd.DataFrame(
+        [(x.replace(tzinfo=None) if x else None, t, y) for x, t, y in rows],
+        columns=["x", "wall", "y"],
+    )
+    counts = {row["hash"]: row["count"] for row in _counts(frame, columns).collect()}
+    assert counts == row_identity_counts(expected, columns)
+
+
 def test_duplicate_multiset_and_dtype_widening(spark):
     """Count extra duplicate values while treating integer and floating representations equally."""
     old = spark.createDataFrame([(1, 0), (2, 1)], "x long, y long")

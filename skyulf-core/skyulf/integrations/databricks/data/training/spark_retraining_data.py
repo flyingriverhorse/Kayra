@@ -323,8 +323,27 @@ def _read_source(spark: Any, spec: TrainingSpec) -> Any:
 def _counts(frame: Any, columns: list[str]) -> Any:
     """Hash only feature-target values on executors and retain duplicate multiplicity."""
     functions = _functions()
-    digest = functions.udf(lambda row: _row_hash(tuple(row)), "string")
-    return frame.select(digest(functions.struct(*columns)).alias("hash")).groupBy("hash").count()
+    # TimestampType reaches Python as the worker's local wall time. Transfer instants
+    # as integer microseconds instead. TimestampNTZType already carries wall time.
+    fields = list(columns)
+    instants = []
+    schema = frame.schema
+    for index, name in enumerate(columns):
+        if schema[name].dataType.typeName() == "timestamp":
+            fields[index] = functions.unix_micros(name).alias(name)
+            instants.append(index)
+
+    def hash_row(row):
+        """Keep the original UTC worker's naive datetime encoding for freshness evidence."""
+        values = list(row)
+        for index in instants:
+            instant = instant_from_microseconds(values[index])
+            if instant is not None:
+                values[index] = instant.replace(tzinfo=None)
+        return _row_hash(values)
+
+    digest = functions.udf(hash_row if instants else _row_hash, "string")
+    return frame.select(digest(functions.struct(*fields)).alias("hash")).groupBy("hash").count()
 
 
 def _content_digest(counts: Any, columns: list[str]) -> str:
