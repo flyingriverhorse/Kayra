@@ -250,8 +250,13 @@ def package_inputs(tmp_path, monkeypatch):
     mlflow.set_tracking_uri(previous)
 
 
-def test_feature_package_preserves_real_raw_model_and_registry_loading(package_inputs):
+def test_feature_package_preserves_real_raw_model_and_registry_loading(package_inputs, monkeypatch):
     """FE envelopes must retain the fitted pyfunc and explicit registry identity."""
+    from unittest.mock import Mock
+
+    from skyulf.integrations.databricks.model_sets.model_set_project import _component_payload
+    from skyulf.integrations.mlflow.models import feature_model
+
     path, options, tracking = package_inputs
     previous = mlflow.get_tracking_uri()
     uri = log_feature_pipeline_model(path, **options)
@@ -295,18 +300,35 @@ def test_feature_package_preserves_real_raw_model_and_registry_loading(package_i
         tracking_uri=options["tracking_uri"],
         registry_uri=options["tracking_uri"],
     )
+    inspect = Mock(wraps=feature_package_models)
+    monkeypatch.setattr(feature_model, "feature_package_models", inspect)
     from_registry = load_registered_pipeline(
         resolved, tracking_uri=options["tracking_uri"], registry_uri=options["tracking_uri"]
     )
     assert from_registry.feature_lookup_json == from_run.feature_lookup_json
+    assert inspect.call_count == 1
+    inspect.reset_mock()
+    directory, component = _component_payload(
+        resolved, options["tracking_uri"], options["tracking_uri"]
+    )
+    assert directory.is_dir()
+    assert component.feature_lookup_json == from_run.feature_lookup_json
+    # Packaging must check the envelope again after fitted code has run.
+    assert inspect.call_count == 2
     assert tracking.get_run(options["run_id"]).info.status == "RUNNING"
 
 
-def test_feature_model_set_preserves_complete_raw_package(package_inputs, tmp_path):
+def test_feature_model_set_preserves_complete_raw_package(package_inputs, tmp_path, monkeypatch):
     """One feature envelope must retain both fitted branches and record-key outputs."""
+    from unittest.mock import Mock
+
     from skyulf.inference.bundle import ColumnSpec
     from skyulf.inference.model_set import ComponentReference, save_model_set
-    from skyulf.integrations.mlflow.models.model_set import load_registered_model_set
+    from skyulf.integrations.mlflow.models import feature_model
+    from skyulf.integrations.mlflow.models.model_set import (
+        load_registered_model_set,
+        read_registered_model_set_manifest,
+    )
 
     path, options, _ = package_inputs
     artifact = load_pipeline(path)
@@ -354,10 +376,18 @@ def test_feature_model_set_preserves_complete_raw_package(package_inputs, tmp_pa
         tracking_uri=options["tracking_uri"],
         registry_uri=options["tracking_uri"],
     )
+    inspect = Mock(wraps=feature_package_models)
+    monkeypatch.setattr(feature_model, "feature_package_models", inspect)
     loaded = load_registered_model_set(
         resolved, tracking_uri=options["tracking_uri"], registry_uri=options["tracking_uri"]
     )
     assert loaded.feature_lookup_json == binding_json(options["lookup_binding"])
+    assert inspect.call_count == 1
+    manifest = read_registered_model_set_manifest(
+        resolved, tracking_uri=options["tracking_uri"], registry_uri=options["tracking_uri"]
+    )
+    assert manifest == loaded.manifest
+    assert inspect.call_count == 2
 
 
 def test_nullable_integer_lookup_rejected_before_sdk(package_inputs, tmp_path):

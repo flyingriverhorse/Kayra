@@ -451,7 +451,9 @@ def saved_set(tmp_path, monkeypatch, delivery):
         """Substitute the download only; manifest parsing and digest checks remain real."""
         yield package_path, package
 
-    monkeypatch.setattr(model_set, "downloaded_registered_payload", downloaded)
+    monkeypatch.setattr(
+        "skyulf.integrations.mlflow.registration.registry._download_package", downloaded
+    )
     return SimpleNamespace(artifact=artifact, package=package, path=package_path, resolve=resolve)
 
 

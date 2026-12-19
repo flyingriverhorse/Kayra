@@ -44,9 +44,7 @@ from ...databricks.feature_store.online_policy import (
 )
 from ..registration.registry import (
     ResolvedModel,
-    downloaded_registered_payload,
-    packaged_artifact_path,
-    unwrap_feature_package,
+    downloaded_model_set_path,
     validate_concrete_version,
     validate_registry_options,
 )
@@ -286,14 +284,8 @@ def read_registered_model_set_manifest(
 ) -> Any:
     """Verify a registered set's bytes and digest without loading its component pipelines."""
     client = _checked_set_reference(resolved, tracking_uri, registry_uri)
-    with downloaded_registered_payload(mlflow, client, resolved, tracking_uri, "model_set") as (
-        local,
-        model,
-    ):
-        local, model, _ = unwrap_feature_package(local, model)
-        manifest = read_model_set_manifest(
-            packaged_artifact_path(local, model.flavors, "model_set")
-        )
+    with downloaded_model_set_path(mlflow, client, resolved, tracking_uri) as (path, _):
+        manifest = read_model_set_manifest(path)
     if manifest.set_sha256 != resolved.digest:
         raise ValueError("Registered model set digest differs from resolved identity.")
     return manifest
@@ -307,12 +299,8 @@ def load_registered_model_set(
 ) -> ModelSetArtifact:
     """Load one concrete trusted set and verify package kind and complete digest."""
     client = _checked_set_reference(resolved, tracking_uri, registry_uri)
-    with downloaded_registered_payload(mlflow, client, resolved, tracking_uri, "model_set") as (
-        local,
-        model,
-    ):
-        local, model, feature_lookup_json = unwrap_feature_package(local, model)
-        artifact = load_model_set(packaged_artifact_path(local, model.flavors, "model_set"))
+    with downloaded_model_set_path(mlflow, client, resolved, tracking_uri) as (path, binding):
+        artifact = load_model_set(path)
         if artifact.manifest.set_sha256 != resolved.digest:
             raise ValueError("Loaded model set digest differs from resolved identity.")
-        return replace(artifact, feature_lookup_json=feature_lookup_json)
+        return replace(artifact, feature_lookup_json=binding)

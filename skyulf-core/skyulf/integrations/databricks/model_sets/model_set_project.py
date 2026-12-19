@@ -18,8 +18,7 @@ from ....inference.project_code import load_project_module
 from ...mlflow.lifecycle.promotion import ExclusiveAliasWriterAdmission, controlled_champion_version
 from ...mlflow.registration.registry import (
     ResolvedModel,
-    downloaded_registered_payload,
-    load_local_package,
+    downloaded_registered_pipeline,
     packaged_artifact_path,
     register_model,
     resolve_model,
@@ -321,12 +320,12 @@ def _component_payload(
     """Retain verified native lookup lineage before extracting the raw fitted payload."""
     mlflow = require_mlflow()
     client = make_registry_client(mlflow, tracking_uri, registry_uri)
-    if not isinstance(resolved.digest, str):
-        raise ValueError("Component needs a resolved digest.")
-    with downloaded_registered_payload(
-        mlflow, client, resolved, tracking_uri, "local_pipeline"
-    ) as (package, model):
-        artifact = load_local_package(package, model, resolved.digest)
+    with downloaded_registered_pipeline(mlflow, client, resolved, tracking_uri) as (
+        package,
+        model,
+        artifact,
+    ):
+        # Fitted code ran during loading. Recheck the envelope before copying files.
         raw_path, raw, _ = unwrap_feature_package(package, model)
         return packaged_artifact_path(raw_path, raw.flavors, "local_pipeline"), artifact
 
