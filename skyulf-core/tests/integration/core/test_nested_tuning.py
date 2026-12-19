@@ -11,7 +11,8 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 from skyulf.modeling._tuning.engine import TuningCalculator
-from skyulf.modeling._tuning.schemas import TuningConfig
+from skyulf.modeling._tuning.nested import _outer_score
+from skyulf.modeling._tuning.schemas import TuningConfig, TuningResult
 from skyulf.preprocessing.fold_adapter import FeatureEngineerFoldAdapter
 from skyulf.registry import NodeRegistry
 
@@ -22,6 +23,50 @@ def regression_rows() -> tuple[pd.DataFrame, pd.Series]:
     X = pd.DataFrame(rng.normal(size=(72, 4)), columns=list("abcd"))
     y = pd.Series(2 * X.a - X.b + rng.normal(size=72), name="target")
     return X, y
+
+
+@pytest.mark.parametrize("custom", [False, True])
+def test_outer_score_shares_decoding_only_for_named_scorers(custom: bool) -> None:
+    """Outer metrics can reuse decoded targets unless a custom scorer may mutate them."""
+    decodes = []
+
+    class ReversedLabels:
+        """Encode the positive class as zero to exercise probability ordering."""
+
+        def transform(self, X, y):
+            """Reverse the label order without changing row order."""
+            return X, y.map({"yes": 0, "no": 1})
+
+        fit_transform = transform
+
+        def original_target_labels(self, labels):
+            """Track each request to reconstruct the fitted label mapping."""
+            decodes.append(labels.tolist())
+            return np.array(["yes", "no"])[labels]
+
+    def mutating_scorer(model, X, y):
+        """Overwrite the scorer's input after computing its own result."""
+        score = np.mean(model.predict(X) == y)
+        y[:] = "no"
+        return score
+
+    X = pd.DataFrame({"x": [0, 1] * 8})
+    y = pd.Series(["no", "yes"] * 8)
+    metric: Any = mutating_scorer if custom else "roc_auc"
+    score, metrics = _outer_score(
+        TuningCalculator(NodeRegistry.get_calculator("decision_tree_classifier")()),
+        X,
+        y,
+        np.arange(8),
+        np.arange(8, 16),
+        KFold(2),
+        TuningConfig(),
+        TuningResult({}, 1.0, 1, [], scoring_metric=metric),
+        0,
+        ReversedLabels(),
+    )
+    assert score == metrics["accuracy"] == 1.0
+    assert decodes == [[0, 1]] * (2 if custom else 1)
 
 
 @pytest.mark.parametrize("preprocess", [False, True])

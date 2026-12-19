@@ -137,15 +137,29 @@ def _score_candidate_fold(
     y_original: Any,
     y_encoded: Any,
     preprocessing: Any,
-    metric: str,
-    problem_type: str | None,
+    metric: str | Callable[..., float],
+    model_calculator: BaseModelCalculator,
+    evaluation_metrics: dict[str, float] | None,
 ) -> float:
-    """Score in the original label space, consistently with the other searchers."""
-    scorer = resolve_scorer(metric, y_original, problem_type)
+    """Score and report outer metrics using the same original-label view."""
+    scorer = resolve_scorer(metric, y_original, getattr(model_calculator, "problem_type", None))
     view, original_valid = _candidate_evaluation_view(
         model, y_valid, y_original, y_encoded, preprocessing
     )
-    return scorer(view, X_valid, original_valid)
+    score = scorer(view, X_valid, original_valid)
+    if evaluation_metrics is not None:
+        calculate = (
+            calculate_classification_metrics
+            if model_calculator.problem_type == "classification"
+            else calculate_regression_metrics
+        )
+        # A custom scorer may mutate its view or decoded targets.
+        if not isinstance(metric, str):
+            view, original_valid = _candidate_evaluation_view(
+                model, y_valid, y_original, y_encoded, preprocessing
+            )
+        evaluation_metrics.update(sanitize_metrics(calculate(view, X_valid, original_valid)))
+    return score
 
 
 def _candidate_evaluation_view(
@@ -161,28 +175,6 @@ def _candidate_evaluation_view(
     view.label_map_ = mapping
     original_valid = np.array([mapping[label] for label in np.asarray(y_valid)])
     return view, original_valid
-
-
-def _collect_candidate_metrics(
-    metrics: dict[str, float],
-    model: Any,
-    X: Any,
-    y: Any,
-    original_y: Any,
-    encoded_y: Any,
-    preprocessing: Any,
-    problem_type: str,
-) -> None:
-    """Evaluate a fitted outer-fold model without adding another training pass."""
-    view, original_valid = _candidate_evaluation_view(
-        model, y, original_y, encoded_y, preprocessing
-    )
-    calculate = (
-        calculate_classification_metrics
-        if problem_type == "classification"
-        else calculate_regression_metrics
-    )
-    metrics.update(sanitize_metrics(calculate(view, X, original_valid)))
 
 
 def fit_and_score_candidate_fold(
@@ -262,20 +254,9 @@ def fit_and_score_candidate_fold(
             y_train_fold,
             preprocessing,
             metric,
-            getattr(model_calculator, "problem_type", None),
+            model_calculator,
+            evaluation_metrics,
         )
-
-        if evaluation_metrics is not None:
-            _collect_candidate_metrics(
-                evaluation_metrics,
-                model,
-                X_val_fold,
-                y_val_fold,
-                y_original,
-                y_train_fold,
-                preprocessing,
-                model_calculator.problem_type,
-            )
 
         if log_callback:
             n_splits = cv.get_n_splits(X_arr, y_arr)
