@@ -246,6 +246,9 @@ def test_first_champion_replays_coverage_before_alias_write(tmp_path, monkeypatc
         "tracking_uri": uri,
         "registry_uri": uri,
     }
+    with pytest.raises(ValueError, match="code_version.*original pinned environment"):
+        promotion.initialize_champion(replace(report, code_version="0.0.1"), frame, **options)
+    assert "champion" not in client.get_registered_model(report.model_name).aliases
     if rows == 89:
         with pytest.raises(ValueError, match="absolute quality"):
             promotion.initialize_champion(report, frame, **options)
@@ -293,6 +296,10 @@ def test_manual_replay_preserves_coverage_policy_and_rejects_tampering(tmp_path,
     stale = replace(
         report, candidate_metrics={**report.candidate_metrics, "heldout_scored_rows": 100}
     )
+    with pytest.raises(ValueError, match="code_version.*original pinned environment"):
+        promotion._validated_report(replace(report, code_version="0.0.1"), frame, **options)
+    with pytest.raises(ValueError, match=r"no longer matches the supplied report\.$"):
+        promotion._validated_report(replace(stale, code_version="0.0.1"), frame, **options)
     with pytest.raises(ValueError, match="no longer matches"):
         promotion._validated_report(stale, frame, **options)
     with pytest.raises(ValueError, match="no longer matches"):

@@ -943,9 +943,8 @@ def _validated_report(
         target_column=target_column,
         limits=(max_rows, max_bytes),
         stores=(tracking_uri, registry_uri),
+        mismatch="Pinned comparison no longer matches the supplied report.",
     )
-    if fresh != report:
-        raise ValueError("Pinned comparison no longer matches the supplied report.")
     return comparison_digest(fresh)
 
 
@@ -957,12 +956,9 @@ def _fresh_comparison(
     target_column: str,
     limits: tuple[int, int],
     stores: tuple[str | None, str | None],
+    mismatch: str,
 ) -> ModelComparisonReport:
-    """Rerun the report's comparison on the pinned versions with the report's own policy.
-
-    Callers keep their own eligibility checks and mismatch messages; this only rebuilds
-    the comparison so both promotion paths copy the same report fields.
-    """
+    """Replay the pinned policy and require an exact match before changing any alias."""
     tracking_uri, registry_uri = stores
     candidate = resolve_model(
         report.model_name,
@@ -998,7 +994,20 @@ def _fresh_comparison(
         registry_uri=registry_uri,
     )
     # The comparison never sets holdout_reference; carry the report's own.
-    return replace(fresh, holdout_reference=report.holdout_reference)
+    if report.holdout_reference is not None:
+        fresh = replace(fresh, holdout_reference=report.holdout_reference)
+    if fresh != report:
+        if (
+            fresh.code_version != report.code_version
+            and replace(fresh, code_version=report.code_version) == report
+        ):
+            mismatch += (
+                " Only the skyulf-core code_version changed."
+                " Retry in the original pinned environment if supported,"
+                " or train and review a new candidate."
+            )
+        raise ValueError(mismatch)
+    return fresh
 
 
 def initialize_champion(
@@ -1026,9 +1035,8 @@ def initialize_champion(
         target_column=target_column,
         limits=(max_rows, max_bytes),
         stores=(tracking_uri, registry_uri),
+        mismatch="Pinned first-champion comparison changed before initialization.",
     )
-    if fresh != report:
-        raise ValueError("Pinned first-champion comparison changed before initialization.")
     if not quality_gates_pass(fresh):
         raise ValueError("First champion failed the absolute quality threshold.")
     digest = comparison_digest(fresh)
