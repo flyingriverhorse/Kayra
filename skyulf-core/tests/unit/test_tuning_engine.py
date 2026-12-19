@@ -307,6 +307,47 @@ def test_fit_grid_search_returns_model_and_result():
     assert len(result.trials) == 2  # grid has 2 C values
 
 
+@pytest.mark.parametrize(
+    "strategy,metric,extra,calibrate",
+    [
+        ("grid", "accuracy", {}, False),
+        ("random", "f1", {}, False),
+        ("grid", "neg_log_loss", {}, True),
+        ("grid", "accuracy", {"probability": [True]}, True),
+        ("grid", "accuracy", {"probability": [False]}, False),
+    ],
+)
+def test_svc_calibration_only_where_needed(monkeypatch, strategy, metric, extra, calibrate):
+    """Skip Platt fits in label-only folds without changing the selected model's probabilities."""
+    from sklearn.svm import SVC
+
+    from skyulf.modeling.classification import SVCCalculator
+
+    fitted = []
+    fit = SVC.fit
+
+    def record(model, *args, **kwargs):
+        """Observe calibration on real candidate fits and on the final refit."""
+        fitted.append(model.probability)
+        return fit(model, *args, **kwargs)
+
+    monkeypatch.setattr(SVC, "fit", record)
+    X, y = _clf_xy()
+    config = TuningConfig(
+        strategy=strategy,
+        metric=metric,
+        search_space={"C": [0.5, 1.0], **extra},
+        n_trials=2,
+        cv_folds=3,
+        random_state=11,
+    )
+    model, result = TuningCalculator(SVCCalculator()).fit(X, y, config)
+    expected = extra.get("probability", [True])[0]
+    assert fitted == [calibrate] * 6 + [expected]
+    assert hasattr(model, "predict_proba") == expected
+    assert ("probability" in result.best_params) == ("probability" in extra)
+
+
 def test_fit_grid_search_trials_count():
     """Number of trials should equal the product of search space cardinalities."""
     X, y = _clf_xy()
@@ -2068,30 +2109,34 @@ def test_tune_threshold_seeds_on_string_binary_target():
 # ---------------------------------------------------------------------------
 
 
-def test_tune_search_phase_honors_cv_random_state(monkeypatch):
+@pytest.fixture
+def captured_kfold(monkeypatch):
+    """Observe the splitter actually used by the search, including KFold subclasses."""
+    captured: dict[str, Any] = {}
+    split = splitters_mod.KFold.split
+
+    def record(cv, *args, **kwargs):
+        """Record effective settings without changing the generated indices."""
+        captured.update(shuffle=cv.shuffle, random_state=cv.random_state)
+        return split(cv, *args, **kwargs)
+
+    monkeypatch.setattr(splitters_mod.KFold, "split", record)
+    return captured
+
+
+def test_tune_search_phase_honors_cv_random_state(captured_kfold):
     """The search-phase CV splitter must use cv_random_state, not random_state."""
     X, y = _clf_xy()
     tuner = _tuner_clf()
     cfg = _clf_config(cv_random_state=123, random_state=999)  # default cv_type="k_fold"
 
-    captured: dict[str, Any] = {}
-    real_kfold = splitters_mod.KFold
-
-    class _CapturingKFold(real_kfold):
-        def __init__(self, *args, **kwargs):
-            captured["shuffle"] = kwargs.get("shuffle")
-            captured["random_state"] = kwargs.get("random_state")
-            super().__init__(*args, **kwargs)
-
-    monkeypatch.setattr(splitters_mod, "KFold", _CapturingKFold)
-
     tuner.fit(X, y, config=cfg)
 
-    assert captured["random_state"] == 123
-    assert captured["shuffle"] is True
+    assert captured_kfold["random_state"] == 123
+    assert captured_kfold["shuffle"] is True
 
 
-def test_tune_search_phase_honors_cv_shuffle_false(monkeypatch):
+def test_tune_search_phase_honors_cv_shuffle_false(captured_kfold):
     """cv_shuffle=False must produce shuffle=False and random_state=None (sklearn
     raises ValueError if random_state is set while shuffle=False).
     """
@@ -2099,23 +2144,12 @@ def test_tune_search_phase_honors_cv_shuffle_false(monkeypatch):
     tuner = _tuner_clf()
     cfg = _clf_config(cv_shuffle=False, cv_random_state=123)  # default cv_type="k_fold"
 
-    captured: dict[str, Any] = {}
-    real_kfold = splitters_mod.KFold
-
-    class _CapturingKFold(real_kfold):
-        def __init__(self, *args, **kwargs):
-            captured["shuffle"] = kwargs.get("shuffle")
-            captured["random_state"] = kwargs.get("random_state")
-            super().__init__(*args, **kwargs)
-
-    monkeypatch.setattr(splitters_mod, "KFold", _CapturingKFold)
-
     # Should not raise despite cv_random_state being set, since shuffle=False
     # must force random_state=None internally.
     tuner.fit(X, y, config=cfg)
 
-    assert captured["shuffle"] is False
-    assert captured["random_state"] is None
+    assert captured_kfold["shuffle"] is False
+    assert captured_kfold["random_state"] is None
 
 
 def test_tune_search_phase_shuffle_split_honors_cv_random_state(monkeypatch):

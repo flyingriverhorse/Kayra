@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 from sklearn.model_selection import ParameterGrid, ParameterSampler
+from sklearn.svm import SVC
 
 from ...engines.sklearn_bridge import SklearnBridge
 from .._class_weights import sample_weight_for_fit, split_class_weight_params
@@ -177,6 +178,24 @@ def _candidate_evaluation_view(
     return view, original_valid
 
 
+def _skip_unused_svc_calibration(
+    model: Any, params: dict[str, Any], metric: Any, evaluation_metrics: dict | None
+) -> None:
+    """Avoid Platt's internal CV on disposable fits scored only through predict."""
+    if (
+        type(model) is SVC
+        and evaluation_metrics is None
+        and type(metric) is str
+        and metric in ("accuracy", "balanced_accuracy", "precision", "recall", "f1")
+        and model.probability is True
+        and "probability" not in params
+        and type(model.random_state) is int
+        and model.verbose is False
+        and model.max_iter == -1
+    ):
+        model.probability = False
+
+
 def fit_and_score_candidate_fold(
     candidate_idx: int,
     fold_idx: int,
@@ -240,6 +259,7 @@ def fit_and_score_candidate_fold(
             {**model_calculator.default_params, **(seed_params_overlay or {}), **params},
         )
         model = instantiate_model(model_class, constructor_params)
+        _skip_unused_svc_calibration(model, params, metric, evaluation_metrics)
         sample_weight = sample_weight_for_fit(model, class_weight, y_train_fold, fold_weight)
         fit_kwargs = {"sample_weight": sample_weight} if sample_weight is not None else {}
         model.fit(X_train_fold, y_train_fold, **fit_kwargs)
