@@ -12,7 +12,6 @@ from ...core.meta.decorators import node_meta
 from ...core.portable_state import validate_state
 from ...engines.sklearn_bridge import SklearnBridge
 from ...registry import NodeRegistry
-from ...utils import user_picked_no_columns
 from .._artifacts import StandardScalerArtifact
 from .._fitted_validation import portable_config
 from .._helpers import (
@@ -23,8 +22,8 @@ from .._helpers import (
 )
 from .._schema import SkyulfSchema
 from ..base import BaseApplier, BaseCalculator, apply_method, fit_method
-from ..dispatcher import apply_dual_engine, fit_dual_engine
-from ._common import _select_subset_pandas, _select_subset_polars
+from ..dispatcher import apply_dual_engine
+from ._common import fit_scaler
 from ._spark_standard import apply_spark_standard, fit_spark_standard
 
 logger = logging.getLogger(__name__)
@@ -212,34 +211,10 @@ class StandardScalerCalculator(BaseCalculator):
     @fit_method
     def fit(self, X: Any, _y: Any, config: dict[str, Any]) -> StandardScalerArtifact:  # pylint: disable=arguments-differ
         """Dispatch the fit to the active engine and return the scaler-statistics artifact."""
-        if user_picked_no_columns(config):
-            return cast(StandardScalerArtifact, {})
         return cast(
             StandardScalerArtifact,
-            fit_dual_engine(
-                X,
-                config,
-                {
-                    "polars": self._fit_polars,
-                    "pandas": self._fit_pandas,
-                    "spark": fit_spark_standard,
-                },
-            ),
+            fit_scaler(X, config, _fit_standard, fit_spark=fit_spark_standard),
         )
-
-    @staticmethod
-    def _fit_polars(X: Any, _y: Any, config: dict[str, Any]) -> dict[str, Any]:
-        cols, X_subset = _select_subset_polars(X, config)
-        if not cols:
-            return {}
-        return _fit_standard(X_subset, cols, config)
-
-    @staticmethod
-    def _fit_pandas(X: Any, _y: Any, config: dict[str, Any]) -> dict[str, Any]:
-        cols, X_subset = _select_subset_pandas(X, config)
-        if not cols:
-            return {}
-        return _fit_standard(X_subset, cols, config)
 
 
 def _fit_standard(X_subset: Any, cols: list[str], config: dict[str, Any]) -> dict[str, Any]:

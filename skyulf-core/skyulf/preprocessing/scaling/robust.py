@@ -10,7 +10,6 @@ from ...core.capabilities import ExecutionCapability
 from ...core.meta.decorators import node_meta
 from ...engines.sklearn_bridge import SklearnBridge
 from ...registry import NodeRegistry
-from ...utils import user_picked_no_columns
 from .._artifacts import RobustScalerArtifact
 from .._fitted_validation import _columns, local_boolean, local_state_fields
 from .._helpers import (
@@ -21,11 +20,10 @@ from .._helpers import (
 )
 from .._schema import SkyulfSchema
 from ..base import BaseApplier, BaseCalculator, apply_method, fit_method
-from ..dispatcher import apply_dual_engine, fit_dual_engine
+from ..dispatcher import apply_dual_engine
 from ._common import (
-    _select_subset_pandas,
-    _select_subset_polars,
     divide_polars_column,
+    fit_scaler,
     validate_scaler_vector,
     validate_scaling_range,
 )
@@ -174,26 +172,7 @@ class RobustScalerCalculator(BaseCalculator):
     @fit_method
     def fit(self, X: Any, _y: Any, config: dict[str, Any]) -> RobustScalerArtifact:  # pylint: disable=arguments-differ
         """Dispatch the fit to the active engine and return the robust-statistics artifact."""
-        if user_picked_no_columns(config):
-            return cast(RobustScalerArtifact, {})
-        return cast(
-            RobustScalerArtifact,
-            fit_dual_engine(X, config, {"polars": self._fit_polars, "pandas": self._fit_pandas}),
-        )
-
-    @staticmethod
-    def _fit_polars(X: Any, _y: Any, config: dict[str, Any]) -> dict[str, Any]:
-        cols, X_subset = _select_subset_polars(X, config)
-        if not cols:
-            return {}
-        return _fit_robust(X_subset, cols, config)
-
-    @staticmethod
-    def _fit_pandas(X: Any, _y: Any, config: dict[str, Any]) -> dict[str, Any]:
-        cols, X_subset = _select_subset_pandas(X, config)
-        if not cols:
-            return {}
-        return _fit_robust(X_subset, cols, config)
+        return cast(RobustScalerArtifact, fit_scaler(X, config, _fit_robust))
 
 
 def _fit_robust(X_subset: Any, cols: list[str], config: dict[str, Any]) -> dict[str, Any]:

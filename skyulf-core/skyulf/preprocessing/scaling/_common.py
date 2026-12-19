@@ -6,6 +6,7 @@ unselected columns keep their original values. Refit older artifacts to include
 Decimal columns that their automatic selection previously omitted.
 """
 
+from collections.abc import Callable
 from decimal import Decimal
 from math import isfinite
 from numbers import Real
@@ -14,8 +15,9 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from ...utils import detect_numeric_columns, resolve_columns
+from ...utils import detect_numeric_columns, resolve_columns, user_picked_no_columns
 from .._helpers import decimal_columns_to_float
+from ..dispatcher import FitFunction, fit_dual_engine
 
 
 def divide_polars_column(X: Any, column: pl.Expr | pl.Series, scale: Any) -> Any:
@@ -70,17 +72,30 @@ def _finite_bound(value: Any) -> bool:
     return isinstance(value, (Real, Decimal)) and not isinstance(value, bool) and isfinite(value)
 
 
-def _select_subset_polars(X: Any, config: dict[str, Any]) -> tuple[list[str], Any]:
-    """Resolve numeric columns and return (cols, X[cols]) for a Polars frame."""
-    cols = resolve_columns(X, config, detect_numeric_columns)
-    if not cols:
-        return [], None
-    return cols, X.select(cols)
+def fit_scaler(
+    X: Any,
+    config: dict[str, Any],
+    fit_local: Callable[[Any, list[str], dict[str, Any]], dict[str, Any]],
+    *,
+    fit_spark: FitFunction | None = None,
+) -> dict[str, Any]:
+    """Fit selected numeric columns locally or delegate a native Spark fit."""
+    if user_picked_no_columns(config):
+        return {}
 
+    def _fit_polars(frame: Any, _y: Any, params: dict[str, Any]) -> dict[str, Any]:
+        """Select columns in their requested order without converting the frame."""
+        cols = resolve_columns(frame, params, detect_numeric_columns)
+        return fit_local(frame.select(cols), cols, params) if cols else {}
 
-def _select_subset_pandas(X: Any, config: dict[str, Any]) -> tuple[list[str], Any]:
-    """Resolve numeric columns and return (cols, X[cols]) for a Pandas frame."""
-    cols = resolve_columns(X, config, detect_numeric_columns)
-    if not cols:
-        return [], None
-    return cols, decimal_columns_to_float(X[cols], cols)
+    def _fit_pandas(frame: Any, _y: Any, params: dict[str, Any]) -> dict[str, Any]:
+        """Convert decimal columns only in the selected pandas subset."""
+        cols = resolve_columns(frame, params, detect_numeric_columns)
+        if not cols:
+            return {}
+        return fit_local(decimal_columns_to_float(frame[cols], cols), cols, params)
+
+    implementations: dict[str, FitFunction] = {"polars": _fit_polars, "pandas": _fit_pandas}
+    if fit_spark is not None:
+        implementations["spark"] = fit_spark
+    return fit_dual_engine(X, config, implementations)
