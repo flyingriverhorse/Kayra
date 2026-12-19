@@ -256,28 +256,19 @@ def perform_cross_validation(
     }
 
 
+def _slice_by_index(data: Any, idx: Any) -> Any:
+    """Slice data (pandas-like via .iloc, or array-like via indexing) by idx."""
+    return data.iloc[idx] if hasattr(data, "iloc") else data[idx]
+
+
 def _slice_fold_data(X: Any, y: Any, train_idx: Any, val_idx: Any) -> tuple[Any, Any, Any, Any]:
     """Slice X/y into train/val subsets for a single fold, preserving their original type."""
-    # We slice the original X/y to preserve their type (Pandas/Polars) for the calculator
-    # Polars supports slicing with numpy arrays via __getitem__
-    # Pandas supports slicing via iloc
-    if hasattr(X, "iloc"):
-        X_train_fold = X.iloc[train_idx]
-        X_val_fold = X.iloc[val_idx]
-    else:
-        # Polars or other
-        X_train_fold = X[train_idx]
-        X_val_fold = X[val_idx]
-
-    if hasattr(y, "iloc"):
-        y_train_fold = y.iloc[train_idx]
-        y_val_fold = y.iloc[val_idx]
-    else:
-        # Polars Series or numpy array
-        y_train_fold = y[train_idx]
-        y_val_fold = y[val_idx]
-
-    return X_train_fold, X_val_fold, y_train_fold, y_val_fold
+    return (
+        _slice_by_index(X, train_idx),
+        _slice_by_index(X, val_idx),
+        _slice_by_index(y, train_idx),
+        _slice_by_index(y, val_idx),
+    )
 
 
 def _apply_fold_preprocessing(
@@ -344,10 +335,7 @@ def _run_cv_fold(
     )
 
     # Evaluate
-    if problem_type == "classification":
-        metrics = calculate_classification_metrics(model_artifact, X_val_fold, y_val_fold)
-    else:
-        metrics = calculate_regression_metrics(model_artifact, X_val_fold, y_val_fold)
+    metrics = _score_metrics_for_problem(model_artifact, X_val_fold, y_val_fold, problem_type)
 
     if log_callback:
         # Log a key metric for the fold
@@ -556,11 +544,6 @@ def _build_kfold_splitter(
     return _build_splitter(method, n_splits, problem_type, shuffle, random_state)
 
 
-def _slice_by_index(data: Any, idx: Any) -> Any:
-    """Slice data (pandas-like via .iloc, or array-like via indexing) by idx."""
-    return data.iloc[idx] if hasattr(data, "iloc") else data[idx]
-
-
 def _score_metrics_for_problem(
     artifact: Any,
     X_val: Any,
@@ -602,10 +585,9 @@ def _run_inner_cv(
     preflight_weights(sample_weight, inner_splitter, X_train_arr, y_train_arr)
     inner_scores: list[float] = []
     for inner_train_idx, inner_val_idx in inner_splitter.split(X_train_arr, y_train_arr):
-        X_inner_train = _slice_by_index(X_train_fold, inner_train_idx)
-        X_inner_val = _slice_by_index(X_train_fold, inner_val_idx)
-        y_inner_train = _slice_by_index(y_train_fold, inner_train_idx)
-        y_inner_val = _slice_by_index(y_train_fold, inner_val_idx)
+        X_inner_train, X_inner_val, y_inner_train, y_inner_val = _slice_fold_data(
+            X_train_fold, y_train_fold, inner_train_idx, inner_val_idx
+        )
         X_inner_train, y_inner_train, X_inner_val, y_inner_val, inner_weight = (
             _apply_fold_preprocessing(
                 preprocessing,
@@ -750,10 +732,9 @@ def _perform_nested_cv(
             log_callback(f"Nested CV — Outer Fold {fold_idx + 1}/{n_folds}...")
 
         # Slice preserving original types
-        X_train_fold = _slice_by_index(X, train_idx)
-        X_val_fold = _slice_by_index(X, val_idx)
-        y_train_fold = _slice_by_index(y, train_idx)
-        y_val_fold = _slice_by_index(y, val_idx)
+        X_train_fold, X_val_fold, y_train_fold, y_val_fold = _slice_fold_data(
+            X, y, train_idx, val_idx
+        )
 
         # --- Inner loop: diagnostic stability signal ---
         inner_mean = _run_inner_cv(
