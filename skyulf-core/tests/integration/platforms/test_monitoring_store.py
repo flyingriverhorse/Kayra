@@ -28,6 +28,26 @@ def config():
     )
 
 
+def test_one_policy_snapshot_per_row(monkeypatch):
+    """Row identity and the policy digest must share a single copy of the enrollment."""
+    from skyulf.integrations.databricks.observability.monitoring import monitoring_store as store
+    from skyulf.integrations.databricks.observability.monitoring.monitoring_config import (
+        json_digest,
+    )
+
+    policy = config()
+    payload = Mock(wraps=policy.payload)
+    monkeypatch.setattr(MonitorConfig, "payload", payload)
+    now = datetime(2026, 10, 1, tzinfo=UTC)
+    inventory = store.inventory_row(policy, now)
+    payload.assert_called_once_with()
+    payload.reset_mock()
+    result = store.result_row(policy, "2", now, now, now, {"status": "healthy"}, {})
+    payload.assert_called_once_with()
+    digest = json_digest(json.loads(inventory["config_json"]))
+    assert inventory["config_digest"] == result["config_digest"] == digest
+
+
 def test_result_identity_retries_and_late_labels():
     """Retrying exact evidence deduplicates, while a new label snapshot retains new history."""
     from skyulf.integrations.databricks.observability.monitoring.monitoring_store import result_row

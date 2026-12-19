@@ -44,6 +44,7 @@ RESULT_SCHEMA = (
 def inventory_row(config: MonitorConfig, now: datetime) -> dict[str, Any]:
     """Keep an enrolled model visible even before its first successful measurement."""
     catalog, schema, _ = config.model_name.split(".")
+    payload = config.payload()
     selection = (
         f"version:{config.model_version}" if config.model_version else f"alias:{config.model_alias}"
     )
@@ -57,8 +58,8 @@ def inventory_row(config: MonitorConfig, now: datetime) -> dict[str, Any]:
         "selection": selection,
         "expected_interval_hours": float(config.expected_interval_hours),
         "enabled": config.enabled,
-        "config_digest": json_digest(config.payload()),
-        "config_json": _json(config.payload()),
+        "config_digest": json_digest(payload),
+        "config_json": _json(payload),
         "updated_at": now,
     }
 
@@ -77,8 +78,9 @@ def result_row(
     error_message: str | None = None,
 ) -> dict[str, Any]:
     """Fingerprint the exact cutoff, policy and snapshots; retain per-model metric units."""
+    payload = config.payload()
     identity = {
-        "config": config.payload(),
+        "config": payload,
         "version": version,
         "as_of": as_of.isoformat(),
         "window_start": window_start.isoformat(),
@@ -89,7 +91,7 @@ def result_row(
     return {
         "report_id": json_digest(identity),
         "monitor_id": config.monitor_id,
-        "config_digest": json_digest(config.payload()),
+        "config_digest": json_digest(payload),
         "environment": config.environment,
         "project": config.project,
         "model_name": config.model_name,
