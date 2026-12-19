@@ -69,6 +69,40 @@ def test_outer_score_shares_decoding_only_for_named_scorers(custom: bool) -> Non
     assert decodes == [[0, 1]] * (2 if custom else 1)
 
 
+@pytest.mark.parametrize(
+    "shuffle,seed,expected", [(True, 11, 1), (False, None, 1), (True, None, 2)]
+)
+def test_nested_final_split_reuses_only_deterministic_preflight(
+    monkeypatch, shuffle, seed, expected
+):
+    """Reuse verified final folds without changing the draws of unseeded searches."""
+    from skyulf.modeling._tuning import nested
+
+    X, y = regression_rows()
+    config = TuningConfig(
+        strategy="grid",
+        search_space={"alpha": [1.0]},
+        metric="mse",
+        cv_type="nested_cv",
+        cv_folds=3,
+        cv_shuffle=shuffle,
+        cv_random_state=seed,
+    )
+    splitter = nested.policy_splitter
+    final_splits = []
+
+    def record(policy, problem_type, labels, metadata):
+        """Track the final full-data partition independently of the outer evaluation."""
+        result = splitter(policy, problem_type, labels, metadata)
+        if policy.cv_folds == 2 and len(labels) == len(y):
+            final_splits.append(result)
+        return result
+
+    monkeypatch.setattr(nested, "policy_splitter", record)
+    TuningCalculator(NodeRegistry.get_calculator("ridge_regression")()).fit(X, y, config)
+    assert len(final_splits) == expected
+
+
 @pytest.mark.parametrize("preprocess", [False, True])
 def test_nested_grid_matches_independent_outer_searches(preprocess: bool) -> None:
     """Reported outer scores must match independent searches, including fold-local scaling."""

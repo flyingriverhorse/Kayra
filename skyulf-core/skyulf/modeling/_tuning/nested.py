@@ -97,7 +97,7 @@ def prepare_nested_splits(
     metadata: dict[str, np.ndarray],
     sample_weight: Any = None,
     outer: FrozenSplit | None = None,
-) -> tuple[FrozenSplit, TuningConfig, list[FrozenSplit]]:
+) -> tuple[FrozenSplit, TuningConfig, list[FrozenSplit], FrozenSplit | None]:
     """Validate all splits and weights, including for a fixed recipe on shared outer folds."""
     outer_config, inner_config = _nested_configs(config, problem_type)
     _require_fold_labels(y, outer_config, problem_type)
@@ -112,7 +112,10 @@ def prepare_nested_splits(
     _preflight_nested_weights(sample_weight, outer, inner, X, y)
     final_cv = policy_splitter(inner_config, problem_type, y, metadata)
     preflight_weights(sample_weight, final_cv, X, y)
-    return outer, inner_config, inner
+    # A missing or stateful seed historically draws new folds after the outer searches.
+    if inner_config.cv_shuffle and not isinstance(inner_config.cv_random_state, (int, np.integer)):
+        return outer, inner_config, inner, None
+    return outer, inner_config, inner, final_cv
 
 
 def _evaluate_selected(
@@ -214,15 +217,14 @@ def run_nested_search(
     scores never participate in final hyperparameter selection.
     """
     metadata = split_metadata or {}
-    outer, inner_config, inner_splitters = prepare_nested_splits(
+    outer, inner_config, inner_splitters, final_cv = prepare_nested_splits(
         X, y, config, tuner.problem_type, metadata, sample_weight
     )
-    partitions = list(outer.split(np.asarray(X), np.asarray(y)))
     folds = []
-    for index, (train, test) in enumerate(partitions):
+    for index, (train, test) in enumerate(outer.split(X, y)):
         if log_callback:
             log_callback(
-                f"Nested CV outer fold {index + 1}/{len(partitions)}: starting inner search."
+                f"Nested CV outer fold {index + 1}/{outer.get_n_splits()}: starting inner search."
             )
         train_x, train_y = _slice_fold_rows(X, train), _slice_fold_rows(y, train)
         result = tuner.tune(
@@ -269,7 +271,8 @@ def run_nested_search(
 
     if log_callback:
         log_callback("Nested CV complete; starting separate final search on all training rows.")
-    final_cv = policy_splitter(inner_config, tuner.problem_type, y, metadata)
+    if final_cv is None:
+        final_cv = policy_splitter(inner_config, tuner.problem_type, y, metadata)
     final = tuner.tune(
         X,
         y,
