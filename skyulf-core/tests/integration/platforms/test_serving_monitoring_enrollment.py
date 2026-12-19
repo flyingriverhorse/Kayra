@@ -693,5 +693,5 @@ def test_reference_preparation_keeps_served_registry_selection(
     with pytest.raises(RuntimeError, match="reference registry reached"):
         _run(delivery, monitoring_values=delivery.values)
     assert loader.call_count == 1
-    assert loader.call_args.kwargs == expected
+    assert loader.call_args.kwargs == expected | {"include_model_metadata": False}
     assert delivery.inventory == {}

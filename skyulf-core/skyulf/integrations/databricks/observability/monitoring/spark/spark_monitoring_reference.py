@@ -159,8 +159,12 @@ def prepare_spark_monitoring_reference(
     """
     identity = f"{config.model_name}/{config.model_version or config.model_alias}"
     with notebook_task(f"reference.load_model {identity}", None):
+        # Activation returns only the reference receipt. Observations fetch fresh lineage.
         loaded = load_monitoring_artifact(
-            config, tracking_uri=tracking_uri, registry_uri=registry_uri
+            config,
+            tracking_uri=tracking_uri,
+            registry_uri=registry_uri,
+            include_model_metadata=False,
         )
     _, evidence = _artifact_reference(spark, config, loaded, tracking_uri, registry_uri)
     return evidence["prepared_reference"]

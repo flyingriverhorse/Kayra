@@ -69,7 +69,11 @@ def load_monitoring_reference(
 
 
 def load_monitoring_artifact(
-    config: MonitorConfig, *, tracking_uri: str | None, registry_uri: str | None
+    config: MonitorConfig,
+    *,
+    tracking_uri: str | None,
+    registry_uri: str | None,
+    include_model_metadata: bool = True,
 ) -> tuple[Any, Any, dict, dict]:
     """Load verified model metadata without reading or materializing training populations."""
     resolved = resolve_model(
@@ -104,8 +108,9 @@ def load_monitoring_artifact(
         "dataset_id": spec.dataset_id,
         "training_evidence_sha256": spec.training_evidence_sha256,
         "reference_population": "training_partition_excluding_holdout",
-        "model_metadata": _model_metadata(client, model, artifact, saved, filters),
     }
+    if include_model_metadata:
+        evidence["model_metadata"] = _model_metadata(client, model, artifact, saved, filters)
     return artifact, spec, filters, evidence | parent
 
 

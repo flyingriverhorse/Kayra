@@ -7,6 +7,7 @@ from unittest.mock import Mock
 import pandas as pd
 import pytest
 
+from skyulf.integrations.databricks.observability.monitoring import monitoring_reference
 from skyulf.integrations.databricks.observability.monitoring.monitoring_source_evidence import (
     source_evidence,
 )
@@ -95,7 +96,50 @@ def saved_rows_model(monkeypatch):
     measure = Mock(return_value={"values": {"rmse": 0.5}, "labeled_rows": 1, "label_coverage": 1.0})
     monkeypatch.setattr(reference, "measure_holdout_values", measure)
     monkeypatch.setattr(reference, "performance_contract", lambda *a: "contract")
-    return SimpleNamespace(source=source, measure=measure, read=read)
+    return SimpleNamespace(source=source, measure=measure, read=read, spec=spec)
+
+
+def test_only_observations_fetch_training_summary(saved_rows_model, monkeypatch):
+    """Activation needs verified rows but should not fetch optional dashboard evidence."""
+    config = _config(model_set_name=None)
+    model = SimpleNamespace(run_id="run-1")
+    client = Mock()
+    client.get_model_version.return_value = model
+    client.list_artifacts.return_value = []
+    resolved = SimpleNamespace(name=config.model_name, version="1")
+    artifact = SimpleNamespace(
+        manifest=SimpleNamespace(
+            fitted_engine="pandas", pipeline_sha256="a" * 64, project_source_sha256=None
+        ),
+        pipeline=SimpleNamespace(config={}),
+    )
+    monkeypatch.setattr(
+        reference, "load_monitoring_artifact", monitoring_reference.load_monitoring_artifact
+    )
+    monkeypatch.setattr(monitoring_reference, "resolve_model", Mock(return_value=resolved))
+    monkeypatch.setattr(
+        monitoring_reference, "load_registered_pipeline", Mock(return_value=artifact)
+    )
+    monkeypatch.setattr(monitoring_reference, "make_registry_client", Mock(return_value=client))
+    monkeypatch.setattr(monitoring_reference, "require_mlflow", Mock())
+    monkeypatch.setattr(
+        monitoring_reference, "reference_document", Mock(return_value={"engine": "pandas"})
+    )
+    monkeypatch.setattr(
+        monitoring_reference, "phase_training_spec", Mock(return_value=saved_rows_model.spec)
+    )
+
+    record = reference.prepare_spark_monitoring_reference(None, config)
+    saved_rows_model.read.assert_called_once()
+    client.get_run.assert_not_called()
+    client.list_artifacts.assert_not_called()
+
+    _, _, _, evidence = reference.load_spark_reference_populations(
+        None, config, tracking_uri=None, registry_uri=None
+    )
+    client.get_run.assert_called_once_with("run-1")
+    assert evidence["prepared_reference"] == record
+    assert "training" in evidence["model_metadata"]
 
 
 def test_prepare_from_saved_rows_creates_no_reference_tables(saved_rows_model):
