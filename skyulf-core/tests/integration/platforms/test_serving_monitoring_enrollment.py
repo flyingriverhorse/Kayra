@@ -29,7 +29,7 @@ from skyulf.integrations.databricks.serving.contracts import (  # noqa: E402
 
 
 @pytest.fixture
-def delivery(monkeypatch):
+def delivery(monkeypatch, tmp_path):
     """Retain the real job, parity and enrollment logic with only cloud boundaries replaced."""
     settings = {
         "enabled": True,
@@ -50,7 +50,7 @@ def delivery(monkeypatch):
     }
     events, inventory = [], {}
 
-    def prepare(spec, **kwargs):
+    def prepare(spec, *args):
         """Return the inspected shape while the tests control registry I/O."""
         return PinnedEndpointPlan(
             spec, {}, ("value",), (("value", "float64"),), (("prediction", "float64"),)
@@ -60,7 +60,8 @@ def delivery(monkeypatch):
         metadata=SimpleNamespace(metadata={"skyulf_artifact_kind": "local_pipeline"}),
         predict=lambda frame: pd.DataFrame({"prediction": frame["value"] * 2}),
     )
-    monkeypatch.setattr(job, "prepare_pinned_endpoint", prepare)
+    monkeypatch.setattr(job, "_download_pinned_package", Mock(return_value=(Mock(), tmp_path)))
+    monkeypatch.setattr(job, "_inspect_pinned_package", prepare)
     monkeypatch.setattr(job, "_load_pyfunc", lambda *args: model)
     monkeypatch.setattr(job, "request_record_keys", lambda *args: ())
     monkeypatch.setattr(job, "sample_serving_rows", lambda *args, **kwargs: [{"value": 2.0}])
@@ -514,7 +515,7 @@ def test_model_set_enrolls_pinned_components_and_parent_identity(delivery, saved
 def test_model_set_enrolls_with_a_record_key_label_table(delivery, saved_set, monkeypatch):
     """A silver table with the set's record keys replaces the request-outcomes table."""
 
-    def prepare(spec, **kwargs):
+    def prepare(spec, *args):
         """Expose the model set's record keys as the real endpoint plan does."""
         return PinnedEndpointPlan(
             spec,
@@ -525,7 +526,7 @@ def test_model_set_enrolls_with_a_record_key_label_table(delivery, saved_set, mo
             record_key_columns=("record_id",),
         )
 
-    monkeypatch.setattr(job, "prepare_pinned_endpoint", prepare)
+    monkeypatch.setattr(job, "_inspect_pinned_package", prepare)
     delivery.values.update(
         monitoring_label_table="main.silver.records",
         monitoring_result_available_at_column="month",

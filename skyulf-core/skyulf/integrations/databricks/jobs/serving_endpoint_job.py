@@ -3,18 +3,23 @@
 import hashlib
 import re
 from dataclasses import fields
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 import numpy as np
 import pandas as pd
 
-from ...mlflow.registration.registry import download_registered_package
 from ...mlflow.shared._nullable_transport import encode_frame, transport_spec
 from ..lifecycle.workflow import bind_target_name
 from ..projects.yaml_config import read_yaml_mapping
 from ..serving.contracts import PinnedEndpointPlan, PinnedEndpointSpec, is_uc_identifier
-from ..serving.endpoints import prepare_pinned_endpoint, query_named_records, validate_named_rows
+from ..serving.endpoints import (
+    _download_pinned_package,
+    _inspect_pinned_package,
+    query_named_records,
+    validate_named_rows,
+)
 from ..serving.managed_endpoint import (
     ensure_owned_endpoint,
     ensure_owned_sql_function,
@@ -388,18 +393,25 @@ def _require_scalar_kind(expected: pd.Series, actual: pd.Series) -> None:
             raise ValueError("Response scalar type differs from the saved output.")
 
 
-def _load_pyfunc(settings: dict, spec: PinnedEndpointSpec, registry: Any) -> Any:
-    """Load the same concrete package through explicit clients, without global URI changes."""
+def _package_files(package: Path) -> dict[Path, bytes]:
+    """Bind all local pyfunc files, including its executable code, to the inspected bytes."""
+    files = {}
+    for path in package.rglob("*"):
+        if path.is_symlink() or path.is_junction() or not path.resolve().is_relative_to(package):
+            raise ValueError("Pinned MLflow package contains a linked or external path.")
+        if path.is_file():
+            with path.open("rb") as stream:
+                files[path.relative_to(package)] = hashlib.file_digest(stream, "sha256").digest()
+    return files
+
+
+def _load_pyfunc(package: Path, inspected: dict[Path, bytes]) -> Any:
+    """Reject changes during preflight before deserializing the local model."""
     import mlflow  # noqa: PLC0415 - optional integration dependency
 
-    package = download_registered_package(
-        mlflow,
-        registry,
-        spec.model_name,
-        spec.model_version,
-        settings.get("tracking_uri", "databricks"),
-    )
-    return mlflow.pyfunc.load_model(package)
+    if _package_files(package) != inspected:
+        raise ValueError("Pinned MLflow package changed during serving preparation.")
+    return mlflow.pyfunc.load_model(str(package))
 
 
 def _sql_input_frame(
@@ -486,11 +498,14 @@ def run_serving_endpoint(
         registry_client.get_model_version_by_alias(settings["model_name"], "champion").version
     )
     spec = _spec(settings, version)
-    plan = prepare_pinned_endpoint(
+    resolved, package = _download_pinned_package(
         spec,
         tracking_uri=settings.get("tracking_uri", "databricks"),
         registry_uri=settings.get("registry_uri", "databricks-uc"),
     )
+    package = package.resolve(strict=True)
+    inspected = _package_files(package)
+    plan = _inspect_pinned_package(spec, resolved, package)
     keys = request_record_keys(spark, registry_client, plan, source_table)
     sql = settings["sql_function"]
     function = (
@@ -505,7 +520,7 @@ def run_serving_endpoint(
     )
     frame, records = _smoke_inputs(raw, plan)
     sql_sample = _sql_input_frame(spark, function, raw) if function is not None else None
-    model = _load_pyfunc(settings, spec, registry_client)
+    model = _load_pyfunc(package, inspected)
     expected = model.predict(frame)
     # Validate the reference too, before a mutation can leave an untestable endpoint.
     verify_serving_predictions(expected, expected.to_dict("records"), channel="Reference")

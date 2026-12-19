@@ -189,6 +189,16 @@ def prepare_pinned_endpoint(
     Registry and tracking URI selection is explicit. This function performs
     read-only MLflow operations and never changes process-global stores.
     """
+    resolved, package_path = _download_pinned_package(
+        spec, tracking_uri=tracking_uri, registry_uri=registry_uri
+    )
+    return _inspect_pinned_package(spec, resolved, package_path)
+
+
+def _download_pinned_package(
+    spec: PinnedEndpointSpec, *, tracking_uri: str | None, registry_uri: str | None
+) -> tuple[ResolvedModel, Path]:
+    """Fetch one concrete package with its independently resolved registry identity."""
     import mlflow  # noqa: PLC0415  # ty: ignore[unresolved-import]
 
     if not tracking_uri or not registry_uri:
@@ -205,6 +215,15 @@ def prepare_pinned_endpoint(
             mlflow, client, spec.model_name, spec.model_version, tracking_uri
         )
     )
+    return resolved, package_path
+
+
+def _inspect_pinned_package(
+    spec: PinnedEndpointSpec, resolved: ResolvedModel, package_path: Path
+) -> PinnedEndpointPlan:
+    """Check the downloaded artifact against the resolved registry identity and selector."""
+    import mlflow  # noqa: PLC0415  # ty: ignore[unresolved-import]
+
     package_info = mlflow.models.Model.load(package_path)
     metadata = package_info.metadata or {}
     kind = metadata.get("skyulf_artifact_kind")

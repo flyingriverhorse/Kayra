@@ -540,7 +540,7 @@ def test_dispatch_rejects_unresolved_event_identity(handoff, event):
 
 
 @pytest.fixture
-def prepared_job(endpoint_project, monkeypatch):
+def prepared_job(endpoint_project, monkeypatch, tmp_path):
     """Fake only cloud boundaries while retaining actual job preflight and parity logic."""
     import pandas as pd
 
@@ -565,7 +565,8 @@ def prepared_job(endpoint_project, monkeypatch):
         spec, {}, ("value",), (("value", "float64"),), (("prediction", "float64"),)
     )
     prepare = Mock(return_value=plan)
-    monkeypatch.setattr(api, "prepare_pinned_endpoint", prepare)
+    monkeypatch.setattr(api, "_download_pinned_package", Mock(return_value=(Mock(), tmp_path)))
+    monkeypatch.setattr(api, "_inspect_pinned_package", prepare)
     raw = [{"value": 2.0}, {"value": 3.0}]
     monkeypatch.setattr(api, "sample_serving_rows", Mock(return_value=raw))
     monkeypatch.setattr(api, "_sql_input_frame", Mock(return_value=(Mock(), "ordinal")))
@@ -1157,3 +1158,114 @@ def test_viewers_reach_the_endpoint_step(prepared_job):
     assert api.ensure_owned_endpoint.call_args.kwargs["permissions"] == [
         {"group_name": "viewers", "level": "CAN_VIEW"}
     ]
+
+
+@pytest.fixture
+def saved_job(endpoint_project, monkeypatch, tmp_path):
+    """Exercise the saved, certified pyfunc with only registry and cloud calls replaced."""
+    import mlflow
+    import pandas as pd
+
+    from skyulf.data.dataset import SplitDataset
+    from skyulf.inference.fitted_pipeline import load_pipeline, save_pipeline
+    from skyulf.integrations.databricks.jobs import serving_endpoint_job as api
+    from skyulf.integrations.databricks.serving import endpoints
+    from skyulf.integrations.mlflow.models import pipeline_model
+    from skyulf.integrations.mlflow.registration.registry import ResolvedModel
+    from skyulf.integrations.mlflow.spark.spark_model import runtime_source_digest
+    from skyulf.pipeline import SkyulfPipeline
+
+    frame = pd.DataFrame({"value": [1.0, 2.0, 3.0], "target": [2.0, 4.0, 6.0]})
+    pipeline = SkyulfPipeline({"modeling": {"type": "linear_regression"}})
+    pipeline.fit(SplitDataset(train=frame, test=frame.head(0)), target_column="target")
+    local = tmp_path / "model"
+    save_pipeline(pipeline, local)
+    artifact = load_pipeline(local)
+    package = tmp_path / "pyfunc"
+    monkeypatch.setattr(
+        pipeline_model,
+        "pyfunc_environment",
+        Mock(
+            return_value=(
+                {"pip_requirements": [f"mlflow=={mlflow.__version__}"]},
+                runtime_source_digest(),
+            )
+        ),
+    )
+    options = pipeline_model.pipeline_model_save_options(artifact, local, tmp_path)
+    mlflow.pyfunc.save_model(path=str(package), **options)
+    settings = api.read_serving_endpoint_settings(endpoint_project[2])
+    settings.update(tracking_uri="databricks://test", registry_uri="databricks-uc://test")
+    registry = Mock(_registry_uri=settings["registry_uri"])
+    registry.get_model_version_by_alias.return_value.version = "2"
+    monkeypatch.setattr(mlflow.tracking, "MlflowClient", Mock(return_value=registry))
+    name = settings["model_name"]
+    resolved = ResolvedModel(
+        name, "2", f"models:/{name}/2", None, artifact.manifest.pipeline_sha256
+    )
+    monkeypatch.setattr(endpoints, "resolve_model", Mock(return_value=resolved))
+    download = Mock(return_value=str(package))
+    monkeypatch.setattr(mlflow.artifacts, "download_artifacts", download)
+    loader = Mock(wraps=mlflow.pyfunc.load_model)
+    monkeypatch.setattr(mlflow.pyfunc, "load_model", loader)
+    monkeypatch.setattr(api, "request_record_keys", Mock(return_value=()))
+    monkeypatch.setattr(api, "sample_serving_rows", Mock(return_value=[{"value": 2.0}]))
+    monkeypatch.setattr(api, "_sql_input_frame", Mock(return_value=(Mock(), "ordinal")))
+    monkeypatch.setattr(api, "ensure_owned_endpoint", Mock(return_value={}))
+    monkeypatch.setattr(api, "ensure_owned_sql_function", Mock(return_value={}))
+    monkeypatch.setattr(api, "grant_serving_access", Mock())
+    predictions = [{"prediction": 4.0}]
+    monkeypatch.setattr(
+        api, "query_named_records", Mock(return_value=SimpleNamespace(predictions=predictions))
+    )
+    monkeypatch.setattr(api, "_sql_predictions", Mock(return_value=predictions))
+
+    def run(version=""):
+        """Use one alias or explicit version per invocation."""
+        return api.run_serving_endpoint(
+            None,
+            settings,
+            source_table="main.source.inputs",
+            client=Mock(),
+            registry_client=registry,
+            model_version=version,
+        )
+
+    return api, run, registry, resolved, download, loader, package
+
+
+def test_smoke_downloads_once_per_operation(saved_job):
+    """Alias and explicit invocations must each smoke their own inspected download."""
+    from shutil import copytree
+
+    _, run, registry, resolved, download, loader, package = saved_job
+    fresh = copytree(package, package.with_name("second-download"))
+    for count, (version, path) in enumerate((("", package), ("2", fresh)), start=1):
+        download.return_value = str(path)
+        assert run(version)["verification"] == {"sampled": 1, "rest_compared": 1, "sql_compared": 1}
+        assert download.call_count == loader.call_count == count
+        assert download.call_args.kwargs == {
+            "artifact_uri": resolved.model_uri,
+            "tracking_uri": "databricks://test",
+            "registry_uri": "databricks-uc://test",
+        }
+        loader.assert_called_with(str(path))
+    registry.get_model_version_by_alias.assert_called_once_with(resolved.name, "champion")
+
+
+def test_smoke_rejects_modified_download(saved_job):
+    """Bytes replaced while sampling must never reach deserialization or endpoint writes."""
+    api, run, _, _, _, loader, package = saved_job
+
+    def change_package(*args, **kwargs):
+        """Append bytes that pickle would silently ignore."""
+        with (package / "python_model.pkl").open("ab") as stream:
+            stream.write(b"changed")
+        return [{"value": 2.0}]
+
+    api.sample_serving_rows.side_effect = change_package
+    with pytest.raises(ValueError, match="package changed"):
+        run()
+    loader.assert_not_called()
+    api.ensure_owned_endpoint.assert_not_called()
+    api.ensure_owned_sql_function.assert_not_called()
