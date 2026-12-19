@@ -4,6 +4,7 @@ import json
 import math
 import re
 from copy import deepcopy
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
@@ -402,39 +403,55 @@ def _base_config(path: Path) -> dict[str, Any]:
 
 def _yaml_workflow(config: dict[str, Any], training: dict[str, Any]) -> dict[str, Any]:
     """Resolve shared YAML fields and supply a representative view for branch lifecycle tasks."""
-    from .yaml_models import model_entries, model_pipeline  # noqa: PLC0415
+    from .yaml_models import model_pipeline  # noqa: PLC0415
 
     _check_model_owners(config, training)
-    settings = training["defaults"]
-    if (
-        settings.get("training_layout", config.get("training_layout", "single_model"))
-        == "single_model"
-    ):
-        settings = next(iter(model_entries(training).values()))
+    defaults = training["defaults"]
+    first = next(iter(training["models"].values()))
+    layout = defaults.get("training_layout", config.get("training_layout", "single_model"))
+    settings = {**defaults, **first} if layout == "single_model" else defaults
     config.update(
         {key: deepcopy(value) for key, value in settings.items() if key not in MODEL_FIELDS}
     )
-    pipeline = {"preprocessing": [], "modeling": {}, **training["pipeline"]}
+    pipeline = {"preprocessing": [], "modeling": {}, **deepcopy(training["pipeline"])}
     if "pipeline" in config and training["pipeline"]:
         raise ValueError("Pipeline settings defined in both workflow.json and training.yml.")
     config.setdefault("pipeline", pipeline)
     if config.get("training_layout") == "multi_target":
-        entry = next(iter(model_entries(training).values()))
-        for key, value in entry.items():
+        # Lifecycle checks need the first model's bindings, with shared settings taking priority.
+        for key, value in first.items():
             if key not in MODEL_FIELDS:
                 config.setdefault(key, deepcopy(value))
-        config["pipeline"] = {**config["pipeline"], **model_pipeline(entry)}
+        config["pipeline"] = {**config["pipeline"], **model_pipeline({**defaults, **first})}
     return config
 
 
-def read_workflow_config(path: str | Path) -> dict[str, Any]:
+class WorkflowFiles:
+    """Keep declarations local to one invocation, in the caller's validation order."""
+
+    def __init__(self, path: str | Path):
+        """Locate the workflow without reading disabled or invalid branches early."""
+        self.path = Path(path)
+
+    @cached_property
+    def training(self) -> dict[str, Any] | None:
+        """Validate training ownership before exposing declarations to branches."""
+        return _project_training(self.path.parent)
+
+    @cached_property
+    def inference(self) -> dict[str, Any] | None:
+        """Share scoring settings with the model-set declaration."""
+        return read_inference_config(self.path.parent)
+
+
+def read_workflow_config(path: str | Path | WorkflowFiles) -> dict[str, Any]:
     """Combine disjoint JSON/YAML owners at the shared job, preview and smoke boundary."""
-    path = Path(path)
-    config = _base_config(path)
-    training = _project_training(path.parent)
+    files = path if isinstance(path, WorkflowFiles) else WorkflowFiles(path)
+    config = _base_config(files.path)
+    training = files.training
     if training is not None:
         config = _yaml_workflow(config, training)
-    inference = read_inference_config(path.parent)
+    inference = files.inference
     if inference is not None:
         settings = {
             key: value for key, value in inference.items() if key not in {"version", "model_set"}
@@ -442,7 +459,7 @@ def read_workflow_config(path: str | Path) -> dict[str, Any]:
         _check_owner(set(config), settings, "inference.yml")
         config.update(deepcopy(settings))
         if "model_set" in inference:
-            _check_python_owners(path.parent.parent, ("model_set.py",), "inference.yml")
+            _check_python_owners(files.path.parent.parent, ("model_set.py",), "inference.yml")
     if inference is not None or config.get("prediction_delivery") == "endpoint":
         config.setdefault("score_handoff", "disabled")
         config.setdefault("model_change_mode", "incremental_append")

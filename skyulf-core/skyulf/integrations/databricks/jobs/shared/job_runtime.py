@@ -26,6 +26,7 @@ from ...observability.monitoring.monitoring_registration import (
     validate_monitoring_settings,
 )
 from ...projects.workflow_config import validate_deployed_contract, validate_workflow_config
+from ...projects.yaml_config import WorkflowFiles
 from ..serving_handoff import active_serving_settings, publish_serving_handoff
 from .job_output import render_bundle_output, render_lifecycle_output
 from .notebook_diagnostics import result_summary
@@ -228,11 +229,13 @@ def _role_action(task_role: str, parameters: dict[str, str]) -> str:
     return action
 
 
-def read_notebook_config(values: dict[str, str]) -> dict[str, Any]:
+def read_notebook_config(
+    values: dict[str, str], *, files: WorkflowFiles | None = None
+) -> dict[str, Any]:
     """Load and bind the project once at the notebook's configuration boundary."""
     from ...projects.yaml_config import read_workflow_config  # noqa: PLC0415
 
-    config = read_workflow_config(values["config_path"])
+    config = read_workflow_config(files or values["config_path"])
     required = workflow_table_fields(config)
     if not isinstance(config, dict) or any(
         not isinstance(config.get(key), str) for key in required

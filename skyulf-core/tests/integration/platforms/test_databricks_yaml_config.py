@@ -1,6 +1,7 @@
 """Single-source YAML must resolve without changing saved training contracts."""
 
 import json
+from unittest.mock import Mock
 
 import pandas as pd
 import pytest
@@ -169,13 +170,8 @@ def test_yaml_competition_resolves_candidates(tmp_path, workflow_config):
     assert result["competition"]["candidates_source"].startswith("YAML_DECLARATIONS =")
 
 
-def test_yaml_branches_and_model_set_use_shared_notebook_boundary(tmp_path, workflow_config):
-    """Notebook branches and destinations must consume YAML while freezing Python features."""
-    from skyulf.integrations.databricks.jobs.training.branch_notebook import (
-        load_training_branch_configs,
-    )
-    from skyulf.integrations.databricks.model_sets.model_set_project import load_project_model_set
-
+def _branch_project(tmp_path, workflow_config):
+    """Keep the legacy workflow alongside explicit per-model YAML declarations."""
     workflow_config.update(training_layout="multi_target", score_handoff="disabled")
     workflow_config.pop("target_column")
     workflow_config["pipeline"]["modeling"] = {}
@@ -192,22 +188,90 @@ def test_yaml_branches_and_model_set_use_shared_notebook_boundary(tmp_path, work
         "  composition_config: {outputs: []}\n",
         encoding="utf-8",
     )
-    values = {
+    return {
         "config_path": str(path),
         "catalog": "workspace",
         "input_schema": "test",
         "output_schema": "test",
         "metadata_schema": "test",
         "resource_suffix": "",
+        "job_id": "1",
+        "job_run_id": "2",
+        "repair_count": "0",
+        "execution_count": "1",
         "workflow_contract": "3",
         "deployed_score_handoff": "disabled",
     }
+
+
+def test_yaml_branches_and_model_set_use_shared_notebook_boundary(tmp_path, workflow_config):
+    """Notebook branches and destinations must consume YAML while freezing Python features."""
+    from skyulf.integrations.databricks.jobs.training.branch_notebook import (
+        load_training_branch_configs,
+    )
+    from skyulf.integrations.databricks.model_sets.model_set_project import load_project_model_set
+
+    values = _branch_project(tmp_path, workflow_config)
     branches = load_training_branch_configs(values)
     settings = load_project_model_set(values)
     assert settings is not None
     assert branches["cost"]["target_column"] == "cost"
     assert branches["cost"]["pipeline"]["project_python_source"]
     assert settings["model_name"] == "workspace.test.financial"
+
+
+def test_initialize_reads_each_yaml_once_per_run(tmp_path, workflow_config, monkeypatch):
+    """Model destinations and branches must use one fresh pair of declarations per run."""
+    from types import SimpleNamespace
+
+    from skyulf.integrations.databricks.jobs.training import training_node_notebook as module
+    from skyulf.integrations.databricks.projects import yaml_config, yaml_models
+
+    values = _branch_project(tmp_path, workflow_config)
+    values["experiment_name"] = "test"
+    dbutils = Mock()
+    dbutils.widgets.getAll.return_value = values
+    initialize = Mock(return_value=SimpleNamespace(output={"training_requested": True}))
+    monkeypatch.setattr(module, "initialize_branch_training", initialize)
+    monkeypatch.setattr(module, "_emit", Mock())
+    read = Mock(wraps=yaml_config.read_yaml_mapping)
+    monkeypatch.setattr(yaml_config, "read_yaml_mapping", read)
+    entries = Mock(wraps=yaml_models.model_entries)
+    monkeypatch.setattr(yaml_models, "model_entries", entries)
+    training = tmp_path / "config/training.yml"
+    inference = tmp_path / "config/inference.yml"
+    for label, destination in (("cost", "financial"), ("expense", "revised")):
+        training.write_text(
+            training.read_text().replace("target_column: cost", f"target_column: {label}")
+        )
+        inference.write_text(inference.read_text().replace("financial", destination))
+        module.run_initialize_models_notebook(None, dbutils)
+        request = initialize.call_args.kwargs
+        assert request["settings"]["model_name"] == f"workspace.test.{destination}"
+        assert request["configs"]["revenue"]["target_column"] == "revenue"
+        assert request["configs"]["cost"]["target_column"] == label
+    assert [call.args[0] for call in read.call_args_list] == [inference, training] * 2
+    assert entries.call_count == 2
+
+
+def test_initialize_checks_set_declaration_before_training(tmp_path, workflow_config):
+    """A missing or ambiguous set must fail before loading a broken training declaration."""
+    from skyulf.integrations.databricks.jobs.training import training_node_notebook as module
+
+    values = _branch_project(tmp_path, workflow_config)
+    values.update(
+        lifecycle_action="approve", expected_champion_version="none", candidate_version="1"
+    )
+    dbutils = Mock()
+    dbutils.widgets.getAll.return_value = values
+    (tmp_path / "config/training.yml").write_text("invalid: yaml")
+    (tmp_path / "src/modeling/model_set.py").write_text("raise AssertionError()")
+    with pytest.raises(ValueError, match="both inference.yml and model_set.py"):
+        module.run_initialize_models_notebook(None, dbutils)
+    (tmp_path / "src/modeling/model_set.py").unlink()
+    (tmp_path / "config/inference.yml").write_text("version: 1")
+    with pytest.raises(ValueError, match="Enable a model set"):
+        module.run_initialize_models_notebook(None, dbutils)
 
 
 @pytest.mark.parametrize("key,value", [("random_state", 99), ("target_column", "other")])
@@ -332,7 +396,22 @@ def test_yaml_flow_values_preserve_json_unicode_and_exponents(tmp_path):
     assert read_yaml_mapping(path) == expected
 
 
-def test_yaml_branch_base_does_not_leak_native_lookup():
+def test_model_set_settings_do_not_mutate_shared_yaml(tmp_path, workflow_config):
+    """Editing a resolved composition must not change later reads from the same declaration."""
+    from skyulf.integrations.databricks.model_sets.model_set_project import load_project_model_set
+    from skyulf.integrations.databricks.projects.yaml_config import WorkflowFiles
+
+    values = _branch_project(tmp_path, workflow_config)
+    files = WorkflowFiles(values["config_path"])
+    settings = load_project_model_set(values, files=files)
+    assert settings is not None
+    settings["composition_config"]["outputs"].append("local")
+    assert files.inference is not None
+    assert files.inference["model_set"]["composition_config"]["outputs"] == []
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_yaml_branch_base_does_not_leak_native_lookup(reverse):
     """A representative branch's feature lookup must not become a sibling's source contract."""
     from skyulf.integrations.databricks.projects.yaml_models import branch_base, training_branches
 
@@ -341,6 +420,8 @@ def test_yaml_branch_base_does_not_leak_native_lookup():
         "defaults": {"model": {"type": "ridge_regression"}, "engine": "pandas"},
         "models": {"left": {"feature_lookup": lookup}, "right": {}},
     }
+    if reverse:
+        document["models"] = dict(reversed(document["models"].items()))
     base = branch_base({"engine": "pandas", "feature_lookup": lookup}, document)
     branches, _ = training_branches(document)
     assert branches["left"]["workflow"]["feature_lookup"] == lookup

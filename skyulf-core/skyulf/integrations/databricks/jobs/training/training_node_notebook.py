@@ -12,6 +12,7 @@ from ...model_sets.model_set_project import (
 )
 from ...observability.reports.training_node_output import render_training_node
 from ...observability.reports.training_summary import render_final_training_report
+from ...projects.yaml_config import WorkflowFiles
 from ..serving_handoff import (
     active_serving_settings,
     publish_serving_handoff,
@@ -77,12 +78,13 @@ def run_initialize_models_notebook(spark: Any, dbutils: Any, *, display_html: An
     operator_options(action, values)
     serving = active_serving_settings(values)  # fail before training or alias changes
     # Keep declaration errors ahead of workflow validation, even for operator actions.
-    workflow = cache(partial(read_notebook_config, values))
-    settings = load_project_model_set(values, base_config=workflow)
+    files = WorkflowFiles(values["config_path"])
+    workflow = cache(partial(read_notebook_config, values, files=files))
+    settings = load_project_model_set(values, base_config=workflow, files=files)
     require_serving_model(serving, None if settings is None else settings["model_name"])
     source = ""
     if action == "train":
-        configs = load_training_branch_configs(values, base_config=workflow())
+        configs = load_training_branch_configs(values, base_config=workflow(), files=files)
         validate_model_task_names(values, set(configs))
         if settings is not None:
             settings, source = capture_set_rules(values, settings)

@@ -116,8 +116,9 @@ def training_branches(document: dict[str, Any]) -> tuple[dict[str, Any], str]:
 
 
 def branch_base(config: dict[str, Any], document: dict[str, Any]) -> dict[str, Any]:
-    """Remove representative model overrides before applying independent branch declarations."""
+    """Strip model-owned fields even if a caller supplied a differently ordered base."""
     overrides = set().union(*(set(entry) for entry in document["models"].values())) - MODEL_FIELDS
+    overrides.add("pipeline")
     return {key: deepcopy(value) for key, value in config.items() if key not in overrides}
 
 

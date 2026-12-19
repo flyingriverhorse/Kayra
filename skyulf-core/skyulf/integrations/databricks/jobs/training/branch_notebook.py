@@ -20,7 +20,7 @@ from ...model_sets.model_set_project import (
 )
 from ...projects._project_files import read_source, renamed_modeling_hook
 from ...projects.project import load_project_workflow
-from ...projects.yaml_config import read_training_config
+from ...projects.yaml_config import WorkflowFiles
 from ...projects.yaml_models import branch_base, training_branches
 from ...training.weights.weight_config import capture_branch_weights
 from ..shared.job_runtime import (
@@ -100,7 +100,10 @@ def _branch_config(
 
 
 def load_training_branch_configs(
-    values: dict[str, str], *, base_config: dict[str, Any] | None = None
+    values: dict[str, str],
+    *,
+    base_config: dict[str, Any] | None = None,
+    files: WorkflowFiles | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Resolve independent full workflows with the deployed target's ownership rules.
 
@@ -108,10 +111,11 @@ def load_training_branch_configs(
     They never merge nested model settings from a different target. All feature
     packages are captured before the service validates and reads remote data.
     """
-    base = read_notebook_config(values) if base_config is None else base_config
+    files = files or WorkflowFiles(values["config_path"])
+    base = read_notebook_config(values, files=files) if base_config is None else base_config
     _training_only(base, allow_set_handoff=True)
-    modeling = Path(values["config_path"]).parent.parent / "src/modeling"
-    yaml = read_training_config(Path(values["config_path"]).parent)
+    modeling = files.path.parent.parent / "src/modeling"
+    yaml = files.training
     entries, source = (
         training_branches(yaml)
         if yaml is not None
@@ -148,9 +152,11 @@ def run_branch_training_notebook(
     values = dbutils.widgets.getAll()
     lifecycle_widget_context(values)
     # Legacy sequential notebooks have no child score task; require the new graph.
-    _training_only(read_notebook_config(values))
+    files = WorkflowFiles(values["config_path"])
+    base = read_notebook_config(values, files=files)
+    _training_only(base)
     action = values.get("lifecycle_action", "train")
-    settings = load_project_model_set(values)
+    settings = load_project_model_set(values, base_config=base, files=files)
     if settings is None and action != "train":
         raise ValueError(
             "Multi-target entrypoint supports only train unless a model set is enabled."
@@ -169,7 +175,7 @@ def run_branch_training_notebook(
     source = ""
     if settings is not None:
         settings, source = capture_set_rules(values, settings)
-    configs = load_training_branch_configs(values)
+    configs = load_training_branch_configs(values, base_config=base, files=files)
     champion_versions = None
     if settings is not None:
         from ...model_sets.model_set_release import pin_model_set_baseline  # noqa: PLC0415

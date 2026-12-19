@@ -5,6 +5,7 @@ import html
 import json
 import tempfile
 from collections.abc import Callable
+from copy import deepcopy
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
@@ -54,7 +55,7 @@ from ..jobs.shared.job_runtime import (
 from ..lifecycle.workflow import bind_target_name, probed_admission, resolve_target_config
 from ..projects._project_files import project_source, read_source
 from ..projects.workflow_config import validate_workflow_config
-from ..projects.yaml_config import read_inference_config
+from ..projects.yaml_config import WorkflowFiles
 from ..projects.yaml_recipes import feature_project_source
 from ..scoring.incremental.incremental_batch import (
     bounded_frame,
@@ -70,12 +71,15 @@ from .model_set_output import publication_policy, publication_views
 def load_project_model_set(
     values: dict[str, str],
     base_config: dict[str, Any] | Callable[[], dict[str, Any]] | None = None,
+    *,
+    files: WorkflowFiles | None = None,
 ) -> dict[str, Any] | None:
     """Resolve optional set destinations without loading training or composition source."""
-    path, declared = _project_set_declaration(values)
+    files = files or WorkflowFiles(values["config_path"])
+    path, declared = _project_set_declaration(files)
     if path is None:
         return None
-    base = read_notebook_config(values) if base_config is None else base_config
+    base = read_notebook_config(values, files=files) if base_config is None else base_config
     if not isinstance(base, dict):
         base = base()
     settings = declared if declared is not None else _python_set_settings(path)
@@ -102,16 +106,16 @@ def load_project_model_set(
     return result
 
 
-def _project_set_declaration(values: dict[str, str]) -> tuple[Path | None, dict[str, Any] | None]:
+def _project_set_declaration(files: WorkflowFiles) -> tuple[Path | None, dict[str, Any] | None]:
     """Choose the optional YAML or legacy Python owner without ambiguous precedence."""
-    path = Path(values["config_path"]).parent.parent / "src/modeling/model_set.py"
-    yaml = read_inference_config(Path(values["config_path"]).parent)
+    path = files.path.parent.parent / "src/modeling/model_set.py"
+    yaml = files.inference
     declared = yaml.get("model_set") if yaml is not None else None
     if declared is not None and path.exists():
         raise ValueError("Model set settings defined in both inference.yml and model_set.py.")
     if declared is None and not path.exists():
         return None, None
-    return path, declared
+    return path, deepcopy(declared)
 
 
 def _python_set_settings(path: Path) -> dict[str, Any] | None:
