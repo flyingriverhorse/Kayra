@@ -53,6 +53,17 @@ def test_ensemble_group_rejects_names_without_slot(tmp_path):
         build(tmp_path)
 
 
+@pytest.mark.parametrize("topic", ["branches.json", "competition_ensemble.json"])
+@pytest.mark.parametrize("order", [-1, 150])
+def test_branch_settings_and_ensemble_questions_stay_in_their_order_ranges(topic, order):
+    """An invalid local order would overlap the neighboring branch question group."""
+    expand = runpy.run_path(str(ROOT / "build_schema.py"))["_expand_topic"]
+    fields = json.loads((ROOT / "schema" / topic).read_text(encoding="utf-8"))
+    next(iter(fields.values()))["order"] = order
+    with pytest.raises(ValueError, match="Branch question local order"):
+        expand(topic, fields)
+
+
 def test_ensemble_group_rejects_explicit_generated_position():
     """A hand-written position must not silently override a generated model menu."""
     expand = runpy.run_path(str(ROOT / "build_schema.py"))["_ensemble_questions"]

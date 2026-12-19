@@ -545,7 +545,10 @@ def _expand_topic(name: str, fields: dict[str, Any]) -> dict[str, Any]:
     if name == "competition_ensemble.json":
         return _ensemble_questions(fields)
     if name == "branches.json":
-        return _branch_slots(fields, offset=0)
+        if any(not key.startswith("branch_SLOT_") for key in fields):
+            raise ValueError("Branch question names must start with branch_SLOT_.")
+        _validate_branch_orders(fields)
+        return _expand_slots(json.dumps(fields), start=1001, stride=300)
     return fields
 
 
@@ -567,6 +570,7 @@ def _ensemble_questions(fields: dict[str, Any]) -> dict[str, Any]:
     if any(not name.startswith("competition_ensemble_SLOT_") for name in fields):
         raise ValueError("Ensemble question names must start with competition_ensemble_SLOT_.")
     fields = _ensemble_base_questions(fields)
+    _validate_branch_orders(fields)
     payload = json.dumps(fields)
     result = _expand_slots(payload, start=73, stride=len(fields))
     single = payload.replace("competition_ensemble_SLOT_", "single_ensemble_")
@@ -585,16 +589,13 @@ def _ensemble_questions(fields: dict[str, Any]) -> dict[str, Any]:
     branch = branch.replace('"task":', '"branch_SLOT_task":')
     for task in ("regression", "classification"):
         branch = branch.replace(f"competition_{task}_model_SLOT", f"branch_SLOT_{task}_model")
-    return result | _branch_slots(json.loads(branch), offset=150)
+    return result | _expand_slots(branch, start=1151, stride=300)
 
 
-def _branch_slots(fields: dict[str, Any], *, offset: int) -> dict[str, Any]:
-    """Reserve one ordered settings group and ensemble group per branch."""
-    if any(not name.startswith("branch_SLOT_") for name in fields):
-        raise ValueError("Branch question names must start with branch_SLOT_.")
+def _validate_branch_orders(fields: dict[str, Any]) -> None:
+    """Each branch reserves 150 positions for settings and 150 for ensemble questions."""
     if any(not 0 <= field["order"] < 150 for field in fields.values()):
         raise ValueError("Branch question local order must be below 150.")
-    return _expand_slots(json.dumps(fields), start=1001 + offset, stride=300)
 
 
 def _model_space_catalog(root: Path, *, check: bool) -> int:
