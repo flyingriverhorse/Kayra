@@ -30,7 +30,11 @@ from .....modeling._tuning.nested import prepare_nested_splits
 from .....modeling._tuning.params import seed_params
 from .....modeling._tuning.schemas import TuningConfig
 from .....modeling._tuning.splitters import build_shuffle_split_cv, nested_inner_folds
-from .....modeling.regression import LinearRegressionCalculator
+from .....modeling.regression import (
+    DecisionTreeRegressorCalculator,
+    LinearRegressionCalculator,
+    RidgeRegressionCalculator,
+)
 from .....preprocessing.fold_adapter import (
     FeatureEngineerFoldAdapter,
     merged_branch_step_unsafe_reason,
@@ -175,23 +179,59 @@ def _candidate_recipe(artifact: FittedPipelineArtifact) -> tuple[Any, dict, dict
     return calculator, params, evidence
 
 
-def _ordinary_precision(column: Any) -> bool:
-    """Keep enough float64 headroom for scaling, weighting and squared prediction errors."""
+def _ordinary_precision(column: Any, *, tree_input: bool = False) -> bool:
+    """Keep headroom for scaling, weighting and squared prediction errors."""
     values = np.asarray(column)
     if values.dtype.kind not in "iu" and values.dtype != np.float64:
         return False
     # Leave extreme magnitudes to the actual inner fits. In particular a tiny
     # inner training range can yield an overflowing validation error.
     magnitude = np.abs(values.astype(np.float64, copy=False))
-    eps = np.finfo(np.float64).eps
+    # Trees cast scaled features to float32 before predicting on the validation rows.
+    eps = np.finfo(np.float32 if tree_input else np.float64).eps
     return bool(np.all((magnitude == 0) | ((magnitude >= eps) & (magnitude <= 1 / eps))))
 
 
-def _ordinary_precision_inputs(X: Any, y: Any, sample_weight: Any) -> bool:
+def _ordinary_precision_inputs(X: Any, y: Any, sample_weight: Any, *, scaled_tree: bool) -> bool:
     """Inspect before combining columns, which can hide float32 weight downcasts."""
     if sample_weight is not None and not _ordinary_precision(sample_weight):
         return False
-    return _ordinary_precision(y) and all(_ordinary_precision(X[name]) for name in X.columns)
+    return _ordinary_precision(y) and all(
+        _ordinary_precision(X[name], tree_input=scaled_tree) for name in X.columns
+    )
+
+
+def _fixed_regressor(calculator: Any, params: dict) -> bool:
+    """Admit only simple built-ins whose settings are independent of fold contents."""
+    if type(calculator) is DecisionTreeRegressorCalculator:
+        # An omitted seed inherits the tuning seed. Explicit None uses global RNG state.
+        seed = params.get("random_state", 0)
+        depth = params.get("max_depth")
+        return (
+            not params.keys() - {"random_state", "max_depth"}
+            and type(seed) is int
+            and 0 <= seed < 2**32
+            and (depth is None or (type(depth) is int and 0 < depth < 2**31))
+        )
+    if type(params.get("fit_intercept", True)) is not bool:
+        return False
+    if type(calculator) is LinearRegressionCalculator:
+        return not params.keys() - {"fit_intercept"}
+    return type(calculator) is RidgeRegressionCalculator and _fixed_ridge(params)
+
+
+def _fixed_ridge(params: dict) -> bool:
+    """Keep regularization finite and positive and exclude stochastic solvers."""
+    alpha = params.get("alpha", 1.0)
+    solver = params.get("solver", "auto")
+    eps = np.finfo(np.float64).eps
+    return (
+        not params.keys() - {"fit_intercept", "alpha", "solver"}
+        and type(solver) is str
+        and solver == "auto"
+        and type(alpha) in (int, float)
+        and eps <= alpha <= 1 / eps
+    )
 
 
 def _can_score_fixed(
@@ -203,14 +243,12 @@ def _can_score_fixed(
     y: Any,
     sample_weight: Any,
 ) -> bool:
-    """Only skip singleton fits for ordinary least squares on finite numeric data.
+    """Only skip singleton fits for known fixed regressors on finite numeric data.
 
     Other estimators or transforms can fail on the smaller inner training sets
     even when every outer fit succeeds (e.g. too many nearest neighbours).
     """
-    if evidence is not None or type(calculator) is not LinearRegressionCalculator:
-        return False
-    if params.keys() - {"fit_intercept"} or type(params.get("fit_intercept", True)) is not bool:
+    if evidence is not None or not _fixed_regressor(calculator, params):
         return False
     steps = pipeline.get("preprocessing", [])
     if len(steps) > 1:
@@ -220,7 +258,12 @@ def _can_score_fixed(
         and NodeRegistry.get_calculator(steps[0]["transformer"]) is not StandardScalerCalculator
     ):
         return False
-    return _ordinary_precision_inputs(X, y, sample_weight)
+    return _ordinary_precision_inputs(
+        X,
+        y,
+        sample_weight,
+        scaled_tree=bool(steps) and type(calculator) is DecisionTreeRegressorCalculator,
+    )
 
 
 def _ordinary_scores(
@@ -380,7 +423,7 @@ def evaluate_competition_candidate(
     Ordinary searches are post-selection diagnostics: their selected parameters
     were chosen using these training rows, so scores are not unbiased estimates.
     Nested searches use actual stored outer scores, never final-search best_score.
-    Fixed least squares can score the shared outer folds directly after nested
+    Simple fixed regressors can score the shared outer folds directly after nested
     admission. Other fixed recipes retain singleton searches for fit validation.
     The legacy cv_results argument is accepted for callers, but cannot override
     artifact-backed evidence or supply differently defined fixed-model metrics.
