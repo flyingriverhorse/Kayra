@@ -195,6 +195,36 @@ def test_recovery_node_refuses_disabled_config_before_reading_task_values(monkey
     dbutils.jobs.taskValues.get.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT * FROM workspace.test.predictions_v2 WHERE false",
+        "SELECT id FROM workspace.test.predictions_v2",
+        "SELECT * FROM workspace.test.predictions_v2 JOIN workspace.test.extra USING (id)",
+        "SELECT * FROM workspace.test.predictions_v1 WHERE false "
+        "-- AS SELECT * FROM workspace.test.predictions_v2",
+    ],
+)
+def test_activation_rejects_partial_managed_generation(query):
+    """A filtered or joined view cannot prove that a recovered generation is already active."""
+    from skyulf.integrations.databricks.scoring.shared import prediction_output
+
+    logical = "workspace.test.predictions"
+    spark = Mock()
+    spark.catalog.tableExists.return_value = True
+    spark.catalog.getTable.return_value.tableType = "VIEW"
+    spark.table.return_value.schema.fields = []
+    spark.sql.return_value.first.return_value = {
+        "value": "full_rebuild",
+        "createtab_stmt": f"CREATE VIEW {logical} AS {query}",
+    }
+    with pytest.raises(ValueError, match="one complete model generation"):
+        prediction_output.active_prediction_generation(spark, logical)
+    with pytest.raises(ValueError, match="one complete model generation"):
+        prediction_output.activate_prediction_view(spark, logical, logical + "_v2")
+    assert all(call.args[0].startswith("SHOW ") for call in spark.sql.call_args_list)
+
+
 @pytest.mark.parametrize("active_generation", ["predictions_v2", "predictions_v1", None])
 def test_empty_recovered_generation_remains_readable_without_new_view_activation(
     active_generation, monkeypatch
@@ -216,7 +246,11 @@ def test_empty_recovered_generation_remains_readable_without_new_view_activation
     spark.sql.return_value.first.side_effect = [
         {"value": "full_rebuild"},
         {
-            "createtab_stmt": f"CREATE VIEW workspace.test.predictions AS SELECT * FROM workspace.test.{active_generation}"
+            "createtab_stmt": (
+                "USE CATALOG `workspace`;\nCREATE VIEW `workspace`.`test`.`predictions`\n"
+                "WITH SCHEMA BINDING\nAS SELECT * FROM "
+                f"`Workspace`.`test`.`{active_generation}`;"
+            )
         },
     ]
     if active_generation == "predictions_v2":

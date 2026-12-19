@@ -78,7 +78,7 @@ def activate_prediction_view(spark: Any, logical: str, generation: str) -> None:
     exists = managed_prediction_view_exists(spark, logical)
     if exists:
         _validate_generation_schema(spark, logical, physical)
-        if _view_reads_generation(spark, logical, generation):
+        if _read_generation(spark, logical).casefold() == generation.casefold():
             return
     if not physical.limit(1).count() and not _empty_start_generation(spark, generation):
         raise ValueError("A full-rebuild generation must contain predictions before activation.")
@@ -178,11 +178,22 @@ def active_prediction_generation(spark: Any, logical: str) -> str | None:
         raise ValueError("Prediction view must be a three-part UC name.")
     if not managed_prediction_view_exists(spark, logical):
         return None
+    return _read_generation(spark, logical)
+
+
+def _read_generation(spark: Any, logical: str) -> str:
+    """Read the same managed view definition for activation and boundary inheritance."""
     row = spark.sql(f"SHOW CREATE TABLE {logical}").first()
-    sql = row["createtab_stmt"].replace("`", "") if row is not None else ""
+    return _generation_from_view(row["createtab_stmt"] if row is not None else "", logical)
+
+
+def _generation_from_view(sql: str, logical: str) -> str:
+    """Only a complete projection of a single version can be the active generation."""
+    # A trailing line comment must never supply a different AS SELECT clause.
+    sql = re.sub(r"--[^\r\n]*", "", sql)
     match = re.search(
         r"\bAS\s+SELECT\s+\*\s+FROM\s+(" + re.escape(logical) + r"_v[1-9][0-9]*)\s*;?\s*$",
-        sql,
+        sql.replace("`", ""),
         re.IGNORECASE,
     )
     if match is None:
@@ -212,15 +223,6 @@ def _empty_start_generation(spark: Any, generation: str) -> bool:
         return False
     start_fields(receipt, "from_now", receipt.get("source_end_version"))
     return True
-
-
-def _view_reads_generation(spark: Any, logical: str, generation: str) -> bool:
-    """Keep a recovered empty generation active without treating it as a new release."""
-    definition = spark.sql(f"SHOW CREATE TABLE {logical}").first()
-    if definition is None:
-        return False
-    sql = definition["createtab_stmt"].casefold().replace("`", "")
-    return re.search(r"\bfrom\s+" + re.escape(generation.casefold()) + r"\b", sql) is not None
 
 
 def _prediction_columns(
