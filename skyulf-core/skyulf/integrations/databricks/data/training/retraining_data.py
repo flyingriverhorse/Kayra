@@ -12,16 +12,10 @@ from typing import Any
 
 import pandas as pd
 
-from ...lifecycle.workflow import resolve_training_spec
 from ...observability.monitoring.monitoring_config import MonitorConfig
-from ...observability.monitoring.monitoring_reference import load_monitoring_reference
 from ...training.fitting.candidate import (
     TrainingSpec,
-    eligible_training_snapshot,
-    read_live_snapshot,
-    read_training_partitions,
     restore_training_steps,
-    split_labeled_snapshot,
     validate_pre_split_step,
 )
 from ...training.fitting.pre_split import FIXED_TYPES
@@ -88,43 +82,6 @@ def validate_compatible_specs(saved: TrainingSpec, current: TrainingSpec) -> Non
         )
 
 
-def _bounded(spec: TrainingSpec, monitor: MonitorConfig) -> TrainingSpec:
-    """Respect the stricter training or monitoring materialization limits on every read."""
-    return replace(
-        spec,
-        max_rows=min(spec.max_rows, monitor.max_rows),
-        max_bytes=min(spec.max_bytes, monitor.max_bytes),
-    )
-
-
-def _baseline_counts(
-    spark: Any,
-    monitor: MonitorConfig,
-    spec: TrainingSpec,
-    train: pd.DataFrame,
-    engine: str,
-    current: TrainingSpec,
-    current_frame: pd.DataFrame,
-) -> Counter[str]:
-    """Count prior eligible values under both original and current source weights."""
-    columns = [*spec.input_columns, spec.target_column]
-    weights = filter_weight_columns(spec, current)
-    if spec.split_strategy == "temporal" and not weights:
-        return row_identity_counts(train, columns)
-    bounded = _bounded(spec, monitor)
-    source, old_train, old_holdout, _ = read_training_partitions(
-        spark, bounded, temporal_cv=False, engine=engine
-    )
-    baseline = _population_counts(spec, old_train, old_holdout)
-    if not weights:
-        return baseline
-    source = _replace_source_weights(source, current_frame, spec.record_key_columns, weights)
-    population = eligible_training_snapshot(source, comparison_spec(bounded), engine=engine)
-    if spec.split_strategy == "temporal":
-        population = population.loc[population[spec.event_column] < spec.holdout_start]
-    return baseline | row_identity_counts(population, columns)
-
-
 def comparison_spec(spec: TrainingSpec) -> TrainingSpec:
     """Keep historical label alternatives without requiring a viable model-fit population."""
     steps = deepcopy(list(spec.pre_split_steps))
@@ -166,29 +123,6 @@ def filter_weight_columns(saved: TrainingSpec, current: TrainingSpec) -> set[str
     }
 
 
-def _population_counts(
-    spec: TrainingSpec, train: pd.DataFrame, holdout: pd.DataFrame
-) -> Counter[str]:
-    """Treat random holdout as seen, but retain the original temporal training boundary."""
-    population = train if spec.split_strategy == "temporal" else pd.concat([train, holdout])
-    return row_identity_counts(population, [*spec.input_columns, spec.target_column])
-
-
-def _replace_source_weights(
-    saved: pd.DataFrame,
-    current: pd.DataFrame,
-    keys: tuple[str, ...],
-    weights: set[str],
-) -> pd.DataFrame:
-    """Replace only matching records' weight metadata, preserving historical X, y and order."""
-    historical = saved.set_index(list(keys))
-    latest = current.set_index(list(keys))
-    common = historical.index.intersection(latest.index, sort=False)
-    for column in weights.intersection(current.columns):
-        historical.loc[common, column] = latest.loc[common, column]
-    return historical.reset_index().loc[:, saved.columns]
-
-
 def restore_retraining_spec(spec: TrainingSpec, source: str | None) -> TrainingSpec:
     """Isolate mutable steps before running builders, then revalidate against their registry."""
     steps = deepcopy(spec.pre_split_steps)
@@ -205,53 +139,7 @@ def assess_training_data(spark: Any, monitor: MonitorConfig, workflow: dict, now
     Null and unavailable targets follow the existing training eligibility policy;
     invalid training inputs fail rather than silently changing that policy.
     """
-    if monitor.execution_engine == "spark":
-        from .spark_retraining_data import assess_spark_training_data  # noqa: PLC0415
+    from .spark_retraining_data import assess_spark_training_data  # noqa: PLC0415
 
-        return assess_spark_training_data(spark, monitor, workflow, now)
-    if workflow.get("training_version") is not None:
-        raise ValueError(
-            "On-drift retraining requires training_version=null for the latest snapshot."
-        )
-    artifact, saved, old_train, evidence = load_monitoring_reference(
-        spark,
-        monitor,
-        tracking_uri=workflow.get("tracking_uri", "databricks"),
-        registry_uri=workflow.get("registry_uri", "databricks-uc"),
-        include_model_metadata=False,
-    )
-    engine = workflow["engine"]
-    if engine != artifact.manifest.fitted_engine:
-        raise ValueError("On-drift training engine differs from the active model.")
-    current = resolve_training_spec(spark, workflow, now)
-    validate_compatible_specs(saved, current)
-    # Reference replay may install older custom builders; restore this job's source.
-    current = restore_retraining_spec(
-        current, workflow.get("pipeline", {}).get("project_python_source")
-    )
-    # The current source is read live; only the active model's rows are replayed.
-    bounded = _bounded(current, monitor)
-    current_frame = read_live_snapshot(spark, bounded)
-    train, _, _ = split_labeled_snapshot(current_frame, bounded, engine=engine)
-    saved = restore_retraining_spec(saved, artifact.pipeline.config.get("project_python_source"))
-    try:
-        baseline = _baseline_counts(
-            spark, monitor, saved, old_train, engine, current, current_frame
-        )
-    finally:
-        restore_retraining_spec(current, workflow.get("pipeline", {}).get("project_python_source"))
-    columns = [*current.input_columns, current.target_column]
-    counts = row_identity_counts(train, columns)
-    changed = sum((counts - baseline).values())
-    payload = json.dumps(
-        {"columns": columns, "rows": sorted(counts.items())}, separators=(",", ":")
-    )
-    return {
-        "status": "ready" if changed else "no_new_training_data",
-        "training_rows": len(train),
-        "changed_rows": changed,
-        "content_sha256": hashlib.sha256(payload.encode()).hexdigest(),
-        "source_table": current.table,
-        "source_version": current.version,
-        "baseline_model_version": evidence["model_version"],
-    }
+    monitor.require_spark()
+    return assess_spark_training_data(spark, monitor, workflow, now)

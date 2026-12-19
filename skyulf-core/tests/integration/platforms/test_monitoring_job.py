@@ -29,6 +29,8 @@ def test_models_are_enrolled_before_failures_and_other_models_continue(monkeypat
         {
             "environment": "test",
             "project": project,
+            "execution_engine": "spark",
+            "reference_namespace": "ops.monitoring",
             "model_name": f"cat.{project}.model",
             "model_version": "1",
             "source_table": "cat.data.source",

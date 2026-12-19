@@ -106,11 +106,7 @@ def register_set_monitors(
                 activation_started_ms=activation_started_ms,
                 reference_holder=holder,
             )
-        if (
-            activation_started_ms is not None
-            and config.execution_engine == "spark"
-            and config.enabled
-        ):
+        if activation_started_ms is not None and config.enabled:
             from ..observability.monitoring.spark.spark_monitoring_reference import (  # noqa: PLC0415
                 prepare_spark_monitoring_reference,
             )

@@ -4,11 +4,8 @@ import json
 from typing import Any
 
 from ...scoring.shared.prediction_output import scoring_target
-from ...shared._contracts import input_budget_bytes
 from . import reference_admission
 from .monitoring_config import (
-    MAX_MONITOR_BYTES,
-    MAX_MONITOR_ROWS,
     MonitorConfig,
     parse_drift_thresholds,
     parse_performance_policies,
@@ -71,19 +68,12 @@ def monitoring_reference_holder(values: dict) -> dict:
     return reference_admission.reference_mutation_holder({key: values[key] for key in fields})
 
 
-def _monitor_budget(value: Any, maximum: int) -> Any:
-    """Cap producer allowances while leaving invalid values for contract validation."""
-    return min(value, maximum) if type(value) is int else value
-
-
 def build_monitor_enrollment_config(
     workflow: dict[str, Any], values: dict[str, str], version: str
 ) -> MonitorConfig:
     """Use resolved producer names and the physical generation of the selected version."""
     policies = parse_performance_policies(values.get("monitoring_performance_policies", "{}"))
-    execution = values.get("monitoring_execution_engine", "local")
-    budget = {"max_rows": 10000, "max_input_mb": 64} if execution == "spark" else workflow
-    return MonitorConfig(
+    config = MonitorConfig(
         environment=values.get("monitoring_environment", ""),
         project=values.get("monitoring_project", ""),
         model_name=workflow["model_name"],
@@ -93,27 +83,20 @@ def build_monitor_enrollment_config(
         label_table=values.get("monitoring_label_table") or None,
         result_available_at_column=values.get("monitoring_result_available_at_column") or None,
         expected_interval_hours=float(values.get("monitoring_expected_interval_hours", "24")),
-        max_rows=_monitor_budget(budget.get("max_rows", 10000), MAX_MONITOR_ROWS),
-        max_bytes=_monitor_budget(
-            budget.get("max_bytes", input_budget_bytes(budget.get("max_input_mb", 64))),
-            MAX_MONITOR_BYTES,
-        ),
         enabled=values.get("monitoring_enabled", "true") == "true",
         thresholds=parse_drift_thresholds(values.get("monitoring_drift_thresholds", "{}")),
         performance_policy=policies.get(workflow["model_name"]),
-        execution_engine=execution,
-        reference_namespace=(
-            store_namespace(
-                values.get("monitoring_catalog", ""),
-                monitoring_store_schema(
-                    values,
-                    development=values.get("monitoring_deployment_mode") == "development",
-                ),
-            )
-            if execution == "spark"
-            else None
+        execution_engine=values.get("monitoring_execution_engine", "spark"),
+        reference_namespace=store_namespace(
+            values.get("monitoring_catalog", ""),
+            monitoring_store_schema(
+                values,
+                development=values.get("monitoring_deployment_mode") == "development",
+            ),
         ),
     )
+    config.require_spark()
+    return config
 
 
 def validate_monitoring_settings(values: dict[str, str], workflow: dict[str, Any]) -> None:
@@ -190,7 +173,7 @@ def register_deployed_monitor(
         activation_started_ms=activation_started_ms,
         reference_holder=reference_holder,
     )
-    if config.execution_engine == "spark" and config.enabled:
+    if config.enabled:
         from .spark.spark_monitoring_reference import (  # noqa: PLC0415
             prepare_spark_monitoring_reference,
         )

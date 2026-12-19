@@ -57,7 +57,14 @@ def project_configs(spark: Any, namespace: str, values: dict) -> list[MonitorCon
     configs = load_project_monitors(
         spark, namespace, values["monitoring_environment"], values["monitoring_project"]
     )
-    return [config for config in configs if config.enabled and config.execution_engine == "spark"]
+    return _spark_configs([config for config in configs if config.enabled])
+
+
+def _spark_configs(configs: list[MonitorConfig]) -> list[MonitorConfig]:
+    """Reject active legacy entries before making any Spark reference changes."""
+    for config in configs:
+        config.require_spark()
+    return configs
 
 
 def prepare_project_references(
@@ -85,6 +92,7 @@ def _requested_configs(
     ]
     if not configs or len({config.monitor_id for config in configs}) != len(configs):
         raise ValueError("Monitoring request requires distinct model identities.")
+    _spark_configs(configs)
     live = {config.monitor_id: config for config in current}
     return [
         config

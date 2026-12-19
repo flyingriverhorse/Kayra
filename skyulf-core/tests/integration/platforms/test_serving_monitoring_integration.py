@@ -613,21 +613,17 @@ def test_observation_readers_keep_batch_keys_and_reject_online_native_features(e
     selected = config(execution_engine=engine, serving_endpoint=None)
     spec = SimpleNamespace(record_key_columns=("entity", "period"))
     artifact = SimpleNamespace(feature_lookup_json=None)
+    if engine == "local":
+        with pytest.raises(ValueError, match="re-enroll.*Spark"):
+            monitoring_sources.observation_readers(selected, artifact, spec)
+        return
     reader, labels, keys = monitoring_sources.observation_readers(selected, artifact, spec)
     assert keys == spec.record_key_columns
-    if engine == "spark":
-        assert (reader, labels) == (
-            distributed.read_spark_observation,
-            distributed.read_spark_labels,
-        )
-    else:
-        assert (reader, labels) == (
-            monitoring_sources.read_current_observation,
-            monitoring_sources.read_labels,
-        )
-
-    if engine == "spark":
-        selected = config()
+    assert (reader, labels) == (
+        distributed.read_spark_observation,
+        distributed.read_spark_labels,
+    )
+    selected = config()
     artifact.feature_lookup_json = "{}"
     with pytest.raises(ValueError, match="Native feature monitoring requires Spark batch"):
         monitoring_sources.observation_readers(selected, artifact, spec)

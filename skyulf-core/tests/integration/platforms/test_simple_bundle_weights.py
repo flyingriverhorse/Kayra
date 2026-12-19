@@ -295,22 +295,12 @@ def test_presplit_filter_aligns_training_weights():
     np.testing.assert_array_equal(train.w, train.x + 1)
 
 
-def test_weight_only_changes_are_not_fresh_but_manual_split_uses_new_weights(monkeypatch):
-    """Weight edits must not trigger automatic data freshness but must affect manual training."""
-    from test_retraining_data import _assess, freshness
-
-    from skyulf.integrations.databricks.lifecycle.workflow import training_spec
-
-    fixture: Any = freshness
-    state = fixture.__wrapped__(monkeypatch)
-    state["config"].update(weight_column="w", reserved_weight_columns=["w"])
-    state["old"]["w"] = 1.0
-    state["current"]["w"] = np.arange(20) + 2.0
-    result = _assess(state)
-    spec = training_spec({**state["config"], "training_version": 1})
-    train, _, _ = split_labeled_snapshot(state["current"], spec)
-    assert result["status"] == "no_new_training_data"
-    assert result["changed_rows"] == 0
+def test_manual_split_uses_new_weights():
+    """Manual training must still apply weight changes even when freshness ignores them."""
+    frame = pd.DataFrame(
+        {"id": range(20), "x": range(20), "y": range(20), "w": np.arange(20) + 2.0}
+    )
+    train, _, _ = split_labeled_snapshot(frame, _spec())
     np.testing.assert_array_equal(train.w, train.x + 2)
 
 

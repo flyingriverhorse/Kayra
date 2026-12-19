@@ -49,12 +49,9 @@ def _measure(
     predictions: Any, labels: Any, artifact: Any, spec: Any, config: MonitorConfig, as_of: datetime
 ) -> dict:
     """Call the shared saved-outcome evaluator without recomputing production predictions."""
-    measure = build_performance_report
-    if config.execution_engine == "spark":
-        from .spark.spark_monitoring_metrics import build_spark_performance_report  # noqa: PLC0415
+    from .spark.spark_monitoring_metrics import build_spark_performance_report  # noqa: PLC0415
 
-        measure = build_spark_performance_report
-    return measure(
+    return build_spark_performance_report(
         predictions,
         labels,
         record_key_columns=observation_keys(config, spec),

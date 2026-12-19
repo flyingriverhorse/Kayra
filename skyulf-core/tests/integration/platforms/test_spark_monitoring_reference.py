@@ -10,6 +10,7 @@ import pytest
 
 from skyulf.integrations.databricks.data.training.retraining_data import assess_training_data
 from skyulf.integrations.databricks.observability.monitoring import monitoring_reference
+from skyulf.integrations.databricks.observability.monitoring.monitoring_config import MonitorConfig
 from skyulf.integrations.databricks.observability.monitoring.monitoring_source_evidence import (
     source_evidence,
 )
@@ -138,8 +139,17 @@ def registry_client(saved_rows_model, monkeypatch):
 def test_freshness_checks_training_evidence_without_loading_dashboard_metadata(
     saved_rows_model, registry_client, monkeypatch, engine
 ):
-    """Both freshness paths must reject the malformed receipt without extra MLflow reads."""
-    config = _config(model_set_name=None, execution_engine=engine, max_rows=100, max_bytes=10000)
+    """Block legacy execution before reads and reject bad Spark evidence without metadata I/O."""
+    config = MonitorConfig(
+        project="demo",
+        environment="test",
+        model_name="a.b.model",
+        model_version="1",
+        source_table="a.b.source",
+        prediction_table="a.b.predictions",
+        execution_engine=engine,
+        reference_namespace="a.monitoring" if engine == "spark" else None,
+    )
     monkeypatch.setattr(monitoring_reference, "read_training_snapshot", saved_rows_model.read)
     monkeypatch.setattr(
         monitoring_reference, "split_labeled_snapshot", reference.split_labeled_snapshot
@@ -147,9 +157,17 @@ def test_freshness_checks_training_evidence_without_loading_dashboard_metadata(
     monkeypatch.setattr(
         reference, "validate_training_evidence", monitoring_reference.validate_training_evidence
     )
-    with pytest.raises(ValueError, match="training filter evidence has an unsupported version"):
+    reason = (
+        "re-enroll.*Spark"
+        if engine == "local"
+        else "training filter evidence has an unsupported version"
+    )
+    with pytest.raises(ValueError, match=reason):
         assess_training_data(None, config, {"engine": "pandas"}, datetime.now(UTC))
-    saved_rows_model.read.assert_called_once()
+    if engine == "local":
+        saved_rows_model.read.assert_not_called()
+    else:
+        saved_rows_model.read.assert_called_once()
     registry_client.get_run.assert_not_called()
     registry_client.list_artifacts.assert_not_called()
 

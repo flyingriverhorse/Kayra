@@ -126,13 +126,11 @@ def test_window_counts_maintenance_before_filtering_receipts(monkeypatch):
 
 def test_late_labels_do_not_move_prediction_snapshot_past_window(monkeypatch):
     """Later prediction replacement cannot erase the population selected for an earlier window."""
-    import pandas as pd
-
-    from skyulf.integrations.databricks.observability.monitoring import (
-        monitoring_sources as sources,
-    )
     from skyulf.integrations.databricks.observability.monitoring.monitoring_config import (
         MonitorConfig,
+    )
+    from skyulf.integrations.databricks.observability.monitoring.spark import (
+        spark_monitoring_sources as sources,
     )
 
     end = datetime(2026, 10, 1, tzinfo=UTC)
@@ -143,21 +141,19 @@ def test_late_labels_do_not_move_prediction_snapshot_past_window(monkeypatch):
     monkeypatch.setattr(sources, "read_snapshot", lambda *args: Mock())
     monkeypatch.setattr(sources, "model_predictions", lambda *args: Mock(columns=[]))
     monkeypatch.setattr(sources.importlib, "import_module", lambda name: Mock())
-    monkeypatch.setattr(
-        sources, "bounded_frame", lambda *args: pd.DataFrame(columns=["id", "run_id", "prediction"])
-    )
-    monkeypatch.setattr(
-        sources, "_read_matching_features", lambda *args: (pd.DataFrame(), [], None)
-    )
+    monkeypatch.setattr(sources, "require_unique_keys", Mock())
+    monkeypatch.setattr(sources, "_matching_features", lambda *args: (Mock(), []))
     config = MonitorConfig(
         environment="test",
         project="history",
+        execution_engine="spark",
+        reference_namespace="a.b",
         model_name="a.b.model",
         model_version="1",
         source_table="a.b.source",
         prediction_table="a.b.predictions",
     )
-    sources.read_current_observation(
+    sources.read_spark_observation(
         Mock(),
         config,
         "1",

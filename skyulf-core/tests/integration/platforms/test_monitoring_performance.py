@@ -7,7 +7,6 @@ import pytest
 
 from skyulf.integrations.databricks.observability.monitoring import (
     monitoring_metrics,
-    monitoring_sources,
 )
 
 
@@ -28,7 +27,6 @@ def policy():
     }
 
 
-@pytest.mark.parametrize("engine", ["local", "spark"])
 @pytest.mark.parametrize(
     ("initial", "outcome", "expected"),
     [
@@ -39,9 +37,7 @@ def policy():
         ("healthy", "disabled", "healthy"),
     ],
 )
-def test_performance_error_prevents_healthy_summary(
-    monkeypatch, engine, initial, outcome, expected
-):
+def test_performance_error_prevents_healthy_summary(monkeypatch, initial, outcome, expected):
     """Broken policy reads must be visible without turning late labels into feature drift."""
     import json
     from types import SimpleNamespace
@@ -69,8 +65,8 @@ def test_performance_error_prevents_healthy_summary(
         prediction_table="cat.data.predictions",
         label_table="cat.data.labels",
         result_available_at_column="available",
-        execution_engine=engine,
-        reference_namespace="cat.monitoring" if engine == "spark" else None,
+        execution_engine="spark",
+        reference_namespace="cat.monitoring",
         performance_policy=policy() if outcome != "disabled" else {"mode": "off"},
     )
     now = datetime(2026, 10, 5, 12, tzinfo=UTC)
@@ -83,9 +79,7 @@ def test_performance_error_prevents_healthy_summary(
     loader = Mock(return_value=(saved, spec, None, {"model_version": "2"}))
     metrics = [{"category": "drift", "status": "measured", "has_issue": initial == "drift"}]
     builder = Mock(return_value={"status": initial, "metrics": metrics})
-    monkeypatch.setattr(monitoring, "load_monitoring_reference", loader)
     monkeypatch.setattr(spark_monitoring_reference, "load_spark_monitoring_reference", loader)
-    monkeypatch.setattr(monitoring_metrics, "build_monitoring_report", builder)
     monkeypatch.setattr(spark_monitoring_metrics, "build_spark_monitoring_report", builder)
     readers = (Mock(return_value=(None, None, {}, now)), Mock(return_value=(None, {})), ("id",))
     monkeypatch.setattr(monitoring, "observation_readers", Mock(return_value=readers))
@@ -186,6 +180,8 @@ def test_policy_observes_completed_window_with_current_label_cutoff(monkeypatch)
         prediction_table="cat.data.predictions",
         label_table="cat.data.labels",
         result_available_at_column="available",
+        execution_engine="spark",
+        reference_namespace="cat.monitor",
         performance_policy=policy(),
     )
     artifact = SimpleNamespace(
@@ -217,10 +213,20 @@ def test_policy_observes_completed_window_with_current_label_cutoff(monkeypatch)
             now,
         )
 
-    monkeypatch.setattr(monitoring_sources, "read_current_observation", read)
+    from skyulf.integrations.databricks.observability.monitoring.spark import (
+        spark_monitoring_metrics,
+        spark_monitoring_sources,
+    )
+
     monkeypatch.setattr(
-        monitoring_sources,
-        "read_labels",
+        spark_monitoring_metrics,
+        "build_spark_performance_report",
+        monitoring_metrics.build_performance_report,
+    )
+    monkeypatch.setattr(spark_monitoring_sources, "read_spark_observation", read)
+    monkeypatch.setattr(
+        spark_monitoring_sources,
+        "read_spark_labels",
         lambda *args: (labels, {"label_version": 8, "label_table_id": "labels"}),
     )
     monkeypatch.setattr(performance, "load_performance_history", lambda *args: [])
@@ -300,6 +306,8 @@ def test_performance_only_failure_reaches_training_data_gate(
         prediction_table="cat.data.predictions",
         label_table="cat.data.labels",
         result_available_at_column="available",
+        execution_engine="spark",
+        reference_namespace="cat.monitor",
         performance_policy=policy(),
     )
     from skyulf.integrations.databricks.observability.monitoring.performance.performance_policy import (
@@ -374,6 +382,8 @@ def test_noop_without_new_commit_still_measures_mature_performance(monkeypatch):
         prediction_table="cat.data.predictions",
         label_table="cat.data.labels",
         result_available_at_column="available",
+        execution_engine="spark",
+        reference_namespace="cat.monitor",
         performance_policy=policy(),
     )
     dbutils = Mock()
@@ -393,12 +403,15 @@ def test_noop_without_new_commit_still_measures_mature_performance(monkeypatch):
             "has_saved_batch": False,
         },
     )
-    run = Mock(return_value={"results": [], "failed": 0})
-    monkeypatch.setattr(tasks, "run_monitoring", run)
+    from skyulf.integrations.databricks.jobs.monitoring import spark_monitoring_job
+
+    run = Mock(return_value={"status": "queued"})
+    monkeypatch.setattr(spark_monitoring_job, "dispatch_monitoring_job", run)
     result = tasks.run_scoring_monitor_notebook(None, dbutils)
-    assert result == {"results": [], "failed": 0}
-    assert run.call_args.kwargs["performance_only"] is True
-    assert dbutils.jobs.taskValues.set.call_args.kwargs["value"]["status"] == "ready"
+    assert result == {"status": "queued"}
+    assert run.call_args.args[0]["noop"] is True
+    assert run.call_args.args[0]["has_saved_batch"] is False
+    assert dbutils.jobs.taskValues.set.call_args.kwargs["value"] == result
 
 
 def test_population_identity_changes_when_label_table_is_replaced():

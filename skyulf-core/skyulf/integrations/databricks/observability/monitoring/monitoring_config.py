@@ -51,10 +51,9 @@ def json_digest(value: Any) -> str:
 class MonitorConfig:
     """Enroll a model with independent source, result and registry locations.
 
-    ``max_rows`` and ``max_bytes`` bound local (pandas) materialization. Their
-    defaults are per-observation budgets, while MAX_MONITOR_* are safety ceilings.
-    Spark readers keep observations distributed and do not apply these row/byte
-    caps. Both readers bound prediction history with ``max_batches``.
+    Spark keeps observation rows distributed and bounds prediction history with
+    ``max_batches``. The local engine marker and driver budgets are retained only
+    for interpreting historical inventory payloads without changing their digests.
     """
 
     environment: str
@@ -90,7 +89,7 @@ class MonitorConfig:
         _validate_thresholds(self.thresholds)
         _apply_budget_overrides(self)
         _validate_budgets(self)
-        # Both readers scan Delta history. Validate the SDK field before overriding it.
+        # Validate the SDK history limit before applying the project override.
         if self.thresholds and "monitor_max_batches" in self.thresholds:
             object.__setattr__(self, "max_batches", self.thresholds["monitor_max_batches"])
         _validate_model_set(self)
@@ -99,6 +98,15 @@ class MonitorConfig:
         _validate_serving(self)
         if type(self.enabled) is not bool:
             raise ValueError("Monitoring enabled must be a boolean.")
+
+    def require_spark(self) -> None:
+        """Prevent legacy inventory entries from silently changing execution or identity."""
+        if self.execution_engine != "spark":
+            raise ValueError(
+                f"Local monitoring was removed for {self.model_name}. "
+                "Please re-enroll with Spark (execution_engine='spark') and an explicit "
+                "reference_namespace, then prepare the training reference."
+            )
 
     @classmethod
     def from_dict(cls, value: dict[str, Any]) -> Self:
@@ -204,7 +212,7 @@ def _validate_label_source(table: str | None, available: str | None) -> None:
 
 
 def _validate_budgets(config: MonitorConfig) -> None:
-    """Cap driver materialization and the number of scoring snapshots replayed."""
+    """Validate legacy budget metadata and bound Spark history replay."""
     for name, maximum in (
         ("max_rows", MAX_MONITOR_ROWS),
         ("max_bytes", MAX_MONITOR_BYTES),
@@ -224,7 +232,7 @@ def _validate_thresholds(value: dict[str, Any] | None) -> None:
 
 
 def _apply_budget_overrides(config: MonitorConfig) -> None:
-    """Apply explicitly requested driver budgets only to the in-memory reader."""
+    """Reconstruct legacy driver budgets for saved inventory digest checks only."""
     if config.execution_engine != "local":
         return
     for key in ("max_rows", "max_bytes"):

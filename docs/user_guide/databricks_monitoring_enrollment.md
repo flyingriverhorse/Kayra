@@ -192,7 +192,7 @@ with any existing overrides in the target variables.
 monitoring_drift_thresholds: '{"monitor_max_batches": 250}'
 ```
 
-The override applies to local and Spark readers. Before enabling it, upgrade
+The override limits Spark history reads. Before enabling it, upgrade
 every producer and reader of the shared inventory to a Core build that accepts
 this key. Older builds reject unknown settings when loading the inventory.
 
@@ -208,20 +208,27 @@ Keep the Delta retention needed for source replay and audit history.
 
 <span id="library-api-and-legacy-local-execution"></span>
 
-### Library API and local execution
+<span id="library-api-and-local-execution"></span>
 
-The library can read a bounded inventory snapshot, default maximum 10,000
-entries. The SDK can enroll explicit records and run inventory-wide observations;
-it does not require a configuration file or a second template.
+### Library API and Spark migration
 
-The public local API observes with pandas or Polars in the Python process.
-`MonitorConfig.max_rows=10000` is its default observation budget; `MAX_MONITOR_ROWS=1_000_000` is
-the local safety ceiling. The local byte budget defaults to 64 MiB and is capped at 1 GiB. Neither
-local row nor byte budget limits Spark observation rows. These are not two separate Spark limits.
+Databricks monitoring runs on Spark. The SDK can enroll explicit records and
+read up to 10,000 inventory entries by default. Local drift calculation outside
+Databricks is unchanged.
 
-The observation budget bounds local data, while the inventory budget bounds enrolled models.
-Generated Spark observation rows have neither local row nor local byte caps;
-[drift measurement limits](databricks_drift.md#common-errors-and-fixes) still apply.
+Existing Spark deployments keep their configuration. An older SDK record with
+`execution_engine="local"` or no engine retains its original identity when read.
+It cannot start an observation or automatic retraining. Before upgrading an
+active local monitor, pause it and record its current configuration. Check that
+the model has a saved training snapshot and uses a supported Spark recipe.
+Re-enroll it with the original project, environment and model name, set
+`execution_engine="spark"` and set `reference_namespace` to the monitoring
+catalog and schema, for example `"ops.monitoring"`. Prepare its training
+reference and verify a single observation before resuming the schedule.
+The new configuration has a different digest. Keep prior reports for comparison.
+
+Driver row and byte budgets on old records do not limit distributed observations.
+See [drift measurement limits](databricks_drift.md#common-errors-and-fixes).
 
 ### Library integration entrypoints
 

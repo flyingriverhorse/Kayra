@@ -8,12 +8,8 @@ from typing import Any
 
 from ...data.delta_io.delta import history
 from ...lifecycle._lifecycle_state import LifecycleContext, PhaseStore
-from ...observability.monitoring.monitoring import run_monitoring
 from ...observability.monitoring.monitoring_config import (
     MonitorConfig,
-    json_digest,
-    observation_references,
-    qualified_name,
 )
 from ...observability.monitoring.monitoring_output import render_monitor_output
 from ...observability.monitoring.monitoring_registration import (
@@ -26,7 +22,6 @@ from ..shared.job_runtime import (
     read_notebook_config,
     saved_notebook_request,
 )
-from ..shared.notebook_diagnostics import result_summary
 from ..shared.reference_mutations import enrollment_reference_holder
 from ..shared.task_values import publish_task_values
 
@@ -100,19 +95,6 @@ def _scoring_request(dbutils: Any, workflow: dict) -> dict:
     return request
 
 
-def completed_observation(
-    spark: Any, namespace: str, config: MonitorConfig, start: datetime, end: datetime
-) -> bool:
-    """Skip an already measured no-op, but allow a missing or failed observation to recover."""
-    name = qualified_name(f"{namespace}.monitoring_results")
-    predicate = (
-        f"monitor_id = '{config.monitor_id}' AND config_digest = '{json_digest(config.payload())}' "
-        f"AND window_start = TIMESTAMP '{start.isoformat()}' "
-        f"AND window_end = TIMESTAMP '{end.isoformat()}' AND status <> 'failed'"
-    )
-    return bool(spark.table(name).where(predicate).limit(1).count())
-
-
 def prepare_scoring_monitoring_notebook(dbutils: Any) -> dict:
     """Publish an exact validated Spark receipt for a visible native Run Job task."""
     values = dbutils.widgets.getAll()
@@ -181,7 +163,7 @@ def _validate_native_config(
 
 
 def _run_scoring_monitor(spark: Any, dbutils: Any) -> dict:
-    """Measure the pinned scoring batch and publish its durable report reference."""
+    """Submit the pinned scoring batch to the independent Spark job."""
     values = dbutils.widgets.getAll()
     dbutils.jobs.taskValues.set(key="monitoring_reference", value={"status": "disabled"})
     namespace = monitoring_destination(values)
@@ -195,15 +177,13 @@ def _run_scoring_monitor(spark: Any, dbutils: Any) -> dict:
     if namespace != request["namespace"] or not configs:
         raise ValueError("Monitoring destination or model differs from the scoring request.")
     _validate_requested_models(configs, workflow, values)
-    handoff = _spark_handoff(dbutils, configs, request, values)
-    if handoff is not None:
-        return handoff
-    if _empty_scoring_request(request, configs):
-        dbutils.jobs.taskValues.set(
-            key="monitoring_reference", value={"status": "no_new_predictions"}
-        )
-        return {"status": "no_new_predictions"}
-    return _observe_configs(spark, dbutils, namespace, configs, request, workflow, values)
+    from .spark_monitoring_job import dispatch_monitoring_job  # noqa: PLC0415
+
+    for config in configs:
+        config.require_spark()
+    result = dispatch_monitoring_job(request, values)
+    dbutils.jobs.taskValues.set(key="monitoring_reference", value=result)
+    return result
 
 
 def _empty_scoring_request(request: dict, configs: list[MonitorConfig]) -> bool:
@@ -213,71 +193,6 @@ def _empty_scoring_request(request: dict, configs: list[MonitorConfig]) -> bool:
         and not request.get("has_saved_batch", False)
         and not any(_performance_enabled(config) for config in configs)
     )
-
-
-def _spark_handoff(
-    dbutils: Any, configs: list[MonitorConfig], request: dict, values: dict
-) -> dict | None:
-    """Dispatch homogeneous Spark requests and leave local observation inline."""
-    if not any(config.execution_engine == "spark" for config in configs):
-        return None
-    from .spark_monitoring_job import dispatch_monitoring_job  # noqa: PLC0415
-
-    if not all(config.execution_engine == "spark" for config in configs):
-        raise ValueError("A monitoring request cannot mix local and Spark execution.")
-    result = dispatch_monitoring_job(request, values)
-    dbutils.jobs.taskValues.set(key="monitoring_reference", value=result)
-    return result
-
-
-def _observe_configs(
-    spark: Any,
-    dbutils: Any,
-    namespace: str,
-    configs: list[MonitorConfig],
-    request: dict,
-    workflow: dict,
-    values: dict,
-) -> dict:
-    """Measure only missing component reports and retain all saved-batch references."""
-    now = datetime.now(UTC)
-    performance_only = request["noop"] and not request.get("has_saved_batch", False)
-    if performance_only:
-        start, end = now - timedelta(days=1), now
-    else:
-        start, end = scoring_observation_window(spark, configs[0], request["commit_version"])
-    value = observation_references(namespace, configs, start, end)
-    dbutils.jobs.taskValues.set(key="monitoring_reference", value=value)
-    pending = _pending_configs(spark, namespace, configs, start, end)
-    if not pending:
-        return {"status": "already_observed"}
-    result = run_monitoring(
-        spark,
-        namespace,
-        pending,
-        as_of=now if any(_performance_enabled(config) for config in configs) else end,
-        window_start=start,
-        window_end=end,
-        tracking_uri=workflow.get("tracking_uri", "databricks"),
-        registry_uri=workflow.get("registry_uri", "databricks-uc"),
-        experiment_name=values.get("monitoring_experiment_name") or None,
-        enroll_models=False,
-        **({"performance_only": True} if performance_only else {}),
-    )
-    print(result_summary(result))
-    return result
-
-
-def _pending_configs(
-    spark: Any, namespace: str, configs: list[MonitorConfig], start: datetime, end: datetime
-) -> list[dict]:
-    """Keep immutable drift retries cached while revisiting delayed performance labels."""
-    return [
-        config.payload()
-        for config in configs
-        if _performance_enabled(config)
-        or not completed_observation(spark, namespace, config, start, end)
-    ]
 
 
 def _performance_enabled(config: MonitorConfig) -> bool:
@@ -306,7 +221,7 @@ def _validate_requested_models(configs: list[MonitorConfig], workflow: dict, val
 def run_scoring_monitor_notebook(
     spark: Any, dbutils: Any, *, display_html: Callable[[str], Any] | None = None
 ) -> dict:
-    """Measure this scored model, show dashboard navigation and retain visible failures."""
+    """Dispatch this scored model and show dashboard navigation."""
     result = _run_scoring_monitor(spark, dbutils)
     if display_html is not None:
         display_html(

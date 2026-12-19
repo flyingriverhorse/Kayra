@@ -491,7 +491,9 @@ def test_native_nullable_counts_preserve_zero_health_and_legacy_replays(
     spark = delta_spark
     namespace = store.ensure_monitoring_store(spark, *native_store_namespace)
     now = datetime(2026, 10, 1, tzinfo=UTC)
-    enrolled = config()
+    enrolled = MonitorConfig.from_dict(
+        config().payload() | {"execution_engine": "spark", "reference_namespace": namespace}
+    )
     zero_config = MonitorConfig.from_dict(enrolled.payload() | {"model_name": "models.risk.zero"})
     for entry in (enrolled, zero_config):
         store.enroll_monitor(spark, namespace, entry)

@@ -7,7 +7,6 @@ from typing import Any
 from ....mlflow.runs.tracking import TrackingConfig, track_run
 from ....mlflow.shared._client import make_tracking_client
 from .monitoring_config import MonitorConfig, qualified_name
-from .monitoring_reference import load_monitoring_reference
 from .monitoring_sources import observation_readers, observation_window
 from .monitoring_store import (
     enroll_monitor,
@@ -34,19 +33,11 @@ def observe_model(
     performance_only: bool = False,
 ) -> dict:
     """Compare one pinned model and scored population, preserving missing-label semantics."""
-    from .monitoring_metrics import build_monitoring_report  # noqa: PLC0415 - separate computation
+    from .spark.spark_monitoring_metrics import build_spark_monitoring_report  # noqa: PLC0415
+    from .spark.spark_monitoring_reference import load_spark_monitoring_reference  # noqa: PLC0415
 
-    report_builder = build_monitoring_report
-    loader = load_monitoring_reference
-    if config.execution_engine == "spark":
-        from .spark.spark_monitoring_metrics import build_spark_monitoring_report  # noqa: PLC0415
-        from .spark.spark_monitoring_reference import (  # noqa: PLC0415
-            load_spark_monitoring_reference,
-        )
-
-        loader = load_spark_monitoring_reference
-        report_builder = build_spark_monitoring_report
-    artifact, spec, reference, evidence = loader(
+    config.require_spark()
+    artifact, spec, reference, evidence = load_spark_monitoring_reference(
         spark,
         config,
         tracking_uri=tracking_uri,
@@ -89,7 +80,7 @@ def observe_model(
             spark, config, keys, spec.target_column, predictions, as_of
         )
     evidence |= observed_evidence | label_evidence | {"as_of": as_of.isoformat()}
-    report = report_builder(
+    report = build_spark_monitoring_report(
         reference,
         current,
         predictions,
@@ -300,6 +291,9 @@ def _model_configs(models: list[dict]) -> list[MonitorConfig]:
     configs = [MonitorConfig.from_dict(model) for model in models]
     if len({config.monitor_id for config in configs}) != len(configs):
         raise ValueError("Monitoring configuration contains duplicate model identities.")
+    for config in configs:
+        if config.enabled:
+            config.require_spark()
     return configs
 
 

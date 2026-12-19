@@ -391,12 +391,17 @@ def test_unconfigured_or_development_producer_never_provisions(changes):
     assert spark.statements == []
 
 
-def test_activation_bootstraps_before_first_inventory_merge():
+def test_activation_bootstraps_before_first_inventory_merge(monkeypatch):
     """The activated version must appear before its first scoring run."""
     from skyulf.integrations.databricks.observability.monitoring.monitoring_registration import (
         register_deployed_monitor,
     )
+    from skyulf.integrations.databricks.observability.monitoring.spark import (
+        spark_monitoring_reference,
+    )
 
+    prepare = Mock()
+    monkeypatch.setattr(spark_monitoring_reference, "prepare_spark_monitoring_reference", prepare)
     spark = StoreSpark()
     payload = {
         "action": "approve",
@@ -405,6 +410,7 @@ def test_activation_bootstraps_before_first_inventory_merge():
     result = register_deployed_monitor(
         spark, workflow(), settings(), payload, activation_started_ms=123
     )
+    assert prepare.call_count == 1
     assert result is not None
     assert result["inventory_table"] == "ops.monitoring.model_inventory"
     assert len(spark.objects) == 12

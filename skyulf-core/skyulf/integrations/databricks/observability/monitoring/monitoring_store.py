@@ -371,6 +371,8 @@ def enroll_monitor(
         require_reference_mutation,
     )
 
+    if config.enabled:
+        config.require_spark()
     row = inventory_row(config, datetime.now(UTC))
     if activation_started_ms is not None:
         validate_activation_order(activation_started_ms)
